@@ -33,6 +33,16 @@ public class Player {
     private boolean preparing = false;
     private Integer pendingSeek;
 
+    private static final java.util.HashMap<String, String> URL_CACHE = new java.util.HashMap<>();
+
+    public static void putUrl(String mid, String url) {
+        if (mid != null && url != null && url.length() > 0) URL_CACHE.put(mid, url);
+    }
+
+    public static String cachedUrl(String mid) {
+        return mid == null ? null : URL_CACHE.get(mid);
+    }
+
     private Player(Context c) {
         ctx = c;
     }
@@ -91,11 +101,17 @@ public class Player {
         if (s.source == Song.SRC_LOCAL) {
             prepareLocal(s);
         } else {
+            final String cached = URL_CACHE.get(s.songmid);
+            if (cached != null && cached.length() > 0) {
+                prepareUrl(cached);
+                return;
+            }
             new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
                         final String url = QQApi.songUrl(s.songmid);
+                        putUrl(s.songmid, url);
                         ui.post(new Runnable() {
                             @Override
                             public void run() {

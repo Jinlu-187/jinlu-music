@@ -32,6 +32,13 @@ import android.widget.ListView;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.webkit.CookieManager;
+import android.webkit.ValueCallback;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -61,6 +68,13 @@ public class MainActivity extends Activity implements Player.Listener {
     private final List<Song.Playlist> playlists = new ArrayList<>();
     private RowAdapter adapter;
     private final Handler ui = new Handler(Looper.getMainLooper());
+
+    private WebView probe;
+    private WebCb webCb;
+
+    interface WebCb {
+        void onJson(String s);
+    }
 
     /** 列表里的工具行 */
     static class Hdr {
@@ -158,6 +172,8 @@ public class MainActivity extends Activity implements Player.Listener {
         setTab(TAB_LOCAL);
         restoreLocal();
 
+        initProbe();
+
         ui.postDelayed(new Runnable() {
             @Override
             public void run() {
@@ -199,7 +215,7 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private void showDiag() {
         String info = "登录 uin：" + (QQApi.uinValue().length() == 0 ? "未登录" : QQApi.uinValue())
-                + "\n版本：1.01\n\n" + QQApi.diagText();
+                + "\n版本：1.02\n\n" + QQApi.diagText();
         final String text = info;
         new AlertDialog.Builder(this)
                 .setTitle("诊断信息")
@@ -687,8 +703,47 @@ public class MainActivity extends Activity implements Player.Listener {
         }
     }
 
+    private void initProbe() {
+        try {
+            probe = (WebView) findViewById(R.id.probe);
+            WebSettings st = probe.getSettings();
+            st.setJavaScriptEnabled(true);
+            st.setDomStorageEnabled(true);
+            st.setUserAgentString(QQApi.UA);
+            CookieManager.getInstance().setAcceptThirdPartyCookies(probe, true);
+            probe.setWebViewClient(new WebViewClient() {
+                @Override
+                public void onPageFinished(WebView v, String url) {
+                    if (webCb == null) return;
+                    v.evaluateJavascript("(document.body && document.body.innerText) || ''", new ValueCallback<String>() {
+                        @Override
+                        public void onReceiveValue(String value) {
+                            WebCb cb = webCb;
+                            webCb = null;
+                            if (cb == null) return;
+                            cb.onJson(decodeJs(value));
+                        }
+                    });
+                }
+            });
+        } catch (Throwable t) {
+            logError("初始化网页通道", t);
+        }
+    }
+
+    /** evaluateJavascript 返回的是带转义的 JSON 字符串，这里还原 */
+    private String decodeJs(String v) {
+        if (v == null) return "";
+        try {
+            JSONArray a = new JSONArray("[" + v + "]");
+            return a.optString(0, "");
+        } catch (Throwable t) {
+            return v;
+        }
+    }
+
     private void playSongAt(int pos) {
-        List<Song> queue = tab == TAB_QQ ? qqSongs : localSongs;
+        final List<Song> queue = tab == TAB_QQ ? qqSongs : localSongs;
         int idx = 0;
         for (int i = 0; i <= pos && i < rows.size(); i++) {
             if (rows.get(i) instanceof Song) {
@@ -696,8 +751,86 @@ public class MainActivity extends Activity implements Player.Listener {
                 idx++;
             }
         }
-        Player.get(this).playQueue(queue, idx);
-        updMini();
+        resolveAndPlay(queue, idx);
+    }
+
+    /** QQ 曲目先解析播放地址：先用直连接口，失败再用内置网页通道兜底 */
+    private void resolveAndPlay(final List<Song> queue, final int idx) {
+        if (queue.isEmpty()) return;
+        final Song s = queue.get(Math.max(0, Math.min(idx, queue.size() - 1)));
+        if (s.source != Song.SRC_QQ || Player.cachedUrl(s.songmid) != null || probe == null) {
+            Player.get(this).playQueue(queue, idx);
+            updMini();
+            return;
+        }
+        hint("正在解析播放地址…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                String url = null;
+                try {
+                    url = QQApi.songUrl(s.songmid);
+                } catch (Throwable t) {
+                    QQApi.log("直连解析失败：" + t.getMessage());
+                }
+                if (url != null) {
+                    Player.putUrl(s.songmid, url);
+                    final String u = url;
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            QQApi.log("直连解析成功");
+                            Player.get(MainActivity.this).playQueue(queue, idx);
+                            updMini();
+                        }
+                    });
+                    return;
+                }
+                final String getUrl = QQApi.vkeyGetUrl(s.songmid);
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (getUrl == null) {
+                            hint("播放地址解析失败");
+                            return;
+                        }
+                        QQApi.log("改用网页通道解析");
+                        webCb = new WebCb() {
+                            @Override
+                            public void onJson(String json) {
+                                try {
+                                    if (json == null || json.length() == 0) {
+                                        hint("网页通道没有返回内容");
+                                        return;
+                                    }
+                                    String u = QQApi.parseVkey(new JSONObject(json));
+                                    if (u != null) {
+                                        Player.putUrl(s.songmid, u);
+                                        Player.get(MainActivity.this).playQueue(queue, idx);
+                                        updMini();
+                                    } else {
+                                        hint("这首歌没有可用播放地址（会员曲目或数字专辑限制）");
+                                    }
+                                } catch (Throwable t) {
+                                    QQApi.log("网页通道解析失败 " + t);
+                                    hint("解析失败：" + t.getClass().getSimpleName());
+                                }
+                            }
+                        };
+                        probe.loadUrl(getUrl);
+                        ui.postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (webCb != null) {
+                                    webCb = null;
+                                    hint("解析超时，可再点一次或看诊断信息");
+                                }
+                            }
+                        }, 12000);
+                    }
+                });
+            }
+        }).start();
     }
 
     // ---------------- 皮肤页 ----------------
@@ -782,7 +915,7 @@ public class MainActivity extends Activity implements Player.Listener {
                 showDiag();
             }
         }));
-        panel.addView(note("金鹿Music 1.011\n本地曲库播放 + QQ 音乐歌单直连。\n所有数据只存本机，没有自建服务器。\nQQ 音乐部分走的是官方网页登录后的接口，仅限个人自用，请低频使用以免触发风控。"));
+        panel.addView(note("Eva Music 1.021\n本地曲库播放 + QQ 音乐歌单直连。\n所有数据只存本机，没有自建服务器。\nQQ 音乐部分走的是官方网页登录后的接口，仅限个人自用，请低频使用以免触发风控。"));
     }
 
     // ---------------- 通用控件 ----------------

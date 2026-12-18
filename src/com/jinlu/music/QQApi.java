@@ -133,6 +133,44 @@ public class QQApi {
         return t;
     }
 
+    // ---------- sign：zza + 随机串 + md5("CJBPACrRuNy7"+data) ----------
+
+    private static final String SIGN_KEY = "CJBPACrRuNy7";
+
+    public static String md5(String s) {
+        try {
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("MD5");
+            byte[] b = md.digest(s.getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (byte x : b) sb.append(String.format("%02x", x & 0xff));
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static String randStr(int n) {
+        String chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+        StringBuilder sb = new StringBuilder();
+        java.util.Random r = new java.util.Random();
+        for (int i = 0; i < n; i++) sb.append(chars.charAt(r.nextInt(chars.length())));
+        return sb.toString();
+    }
+
+    public static String signFor(String data) {
+        return "zza" + randStr(11) + md5(SIGN_KEY + data);
+    }
+
+    /** 带 sign 的 musicu 请求地址（网页端就是这么发的） */
+    public static String signedUrl(String data) throws Exception {
+        String rnd = String.valueOf((long) (Math.random() * 1e15));
+        return "https://u.y.qq.com/cgi-bin/musicu.fcg?-=getplaysongvkey" + rnd
+                + "&g_tk=5381&sign=" + signFor(data)
+                + "&loginUin=" + (uin.length() == 0 ? "0" : uin)
+                + "&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0"
+                + "&platform=yqq.json&needNewCode=0&data=" + URLEncoder.encode(data, "UTF-8");
+    }
+
     private static JSONObject comm() throws Exception {
         JSONObject c = new JSONObject();
         c.put("ct", 24);
@@ -159,7 +197,14 @@ public class QQApi {
             p.put("uin", uin);
             req.put("param", p);
             body.put("req_0", req);
-            collectDiss(postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body), out, 0);
+            JSONObject r = null;
+            try {
+                r = getJson(signedUrl(body.toString()));
+            } catch (Throwable t) {
+                log("策略1 签名请求失败：" + t);
+            }
+            if (r == null) r = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
+            collectDiss(r, out, 0);
             log("策略1 musicu 得到 " + out.size() + " 个");
         } catch (Throwable t) {
             log("策略1 失败：" + t);
@@ -315,8 +360,11 @@ public class QQApi {
 
     // ---------------- 播放地址 ----------------
 
-    public static String songUrl(String mid) throws Exception {
-        if (!loggedIn()) throw new Exception("请先登录 QQ 音乐");
+    public static JSONObject vkeyRequest(String mid) throws Exception {
+        return vkeyRequest(mid, "C400" + mid + ".m4a");
+    }
+
+    public static JSONObject vkeyRequest(String mid, String filename) throws Exception {
         JSONObject body = new JSONObject();
         body.put("comm", comm());
         JSONObject req = new JSONObject();
@@ -333,27 +381,82 @@ public class QQApi {
         p.put("uin", uin);
         p.put("loginflag", 1);
         p.put("platform", "20");
+        JSONArray fns = new JSONArray();
+        fns.put(filename);
+        p.put("filename", fns);
+        p.put("ctx", 0);
         req.put("param", p);
         body.put("req_0", req);
+        return body;
+    }
 
-        JSONObject resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
-        JSONObject r0 = resp.optJSONObject("req_0");
-        if (r0 == null) throw new Exception("播放地址请求失败");
-        JSONObject data = r0.optJSONObject("data");
-        if (data == null) throw new Exception("播放地址请求失败");
-        JSONArray infos = data.optJSONArray("midurlinfo");
-        if (infos != null && infos.length() > 0) {
+    /** 从 vkey 返回里取播放地址，取不到返回 null */
+    public static String parseVkey(JSONObject resp) {
+        try {
+            JSONObject r0 = resp.optJSONObject("req_0");
+            if (r0 == null) return null;
+            JSONObject data = r0.optJSONObject("data");
+            if (data == null) return null;
+            JSONArray infos = data.optJSONArray("midurlinfo");
+            if (infos == null || infos.length() == 0) return null;
             JSONObject one = infos.optJSONObject(0);
             String purl = one == null ? "" : one.optString("purl", "");
-            if (purl.length() > 0) {
-                String sip = "";
-                JSONArray sips = data.optJSONArray("sip");
-                if (sips != null && sips.length() > 0) sip = sips.optString(0, "");
-                if (sip.endsWith("/")) sip = sip.substring(0, sip.length() - 1);
-                return sip + purl;
+            log("vkey purl=" + (purl.length() > 0 ? purl.substring(0, Math.min(60, purl.length())) : "空"));
+            if (purl.length() == 0) return null;
+            String sip = "";
+            JSONArray sips = data.optJSONArray("sip");
+            if (sips != null && sips.length() > 0) sip = sips.optString(0, "");
+            if (sip.endsWith("/")) sip = sip.substring(0, sip.length() - 1);
+            return sip + purl;
+        } catch (Throwable t) {
+            log("vkey 解析失败 " + t);
+            return null;
+        }
+    }
+
+    public static String songUrl(String mid) throws Exception {
+        if (!loggedIn()) throw new Exception("请先登录 QQ 音乐");
+        String data = vkeyRequest(mid).toString();
+        String url = null;
+        try {
+            url = parseVkey(getJson(signedUrl(data)));
+            log("签名请求结果：" + (url == null ? "空" : "有地址"));
+        } catch (Throwable t) {
+            log("签名请求失败：" + t);
+        }
+        if (url == null) {
+            try {
+                url = parseVkey(postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", vkeyRequest(mid)));
+                log("普通请求结果：" + (url == null ? "空" : "有地址"));
+            } catch (Throwable t) {
+                log("普通请求失败：" + t);
             }
         }
-        throw new Exception("这首歌拿不到播放地址（可能需要绿钻或单独购买）");
+        if (url == null) {
+            String[] fns = {"M500" + mid + ".mp3", "C400" + mid + ".m4a", "F000" + mid + ".flac"};
+            for (String fn : fns) {
+                try {
+                    String d = vkeyRequest(mid, fn).toString();
+                    url = parseVkey(getJson(signedUrl(d)));
+                    log("换音质 " + fn.substring(0, 4) + " -> " + (url == null ? "空" : "有地址"));
+                    if (url != null) break;
+                } catch (Throwable t) {
+                    log("换音质失败：" + t);
+                }
+            }
+        }
+        if (url != null) return url;
+        throw new Exception("这首歌拿不到播放地址（可能账号权益或登录态失效，详见诊断信息）");
+    }
+
+    /** 网页内请求用的 GET 地址（给 WebView 兜底） */
+    public static String vkeyGetUrl(String mid) {
+        try {
+            String data = vkeyRequest(mid).toString();
+            return "https://u.y.qq.com/cgi-bin/musicu.fcg?format=json&data=" + URLEncoder.encode(data, "UTF-8");
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     // ---------------- 搜索 ----------------
@@ -372,7 +475,13 @@ public class QQApi {
         req.put("param", p);
         body.put("req_0", req);
 
-        JSONObject resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
+        JSONObject resp = null;
+        try {
+            resp = getJson(signedUrl(body.toString()));
+        } catch (Throwable t) {
+            log("搜索签名请求失败：" + t);
+        }
+        if (resp == null) resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
         List<Song> out = new ArrayList<>();
         JSONObject r0 = resp.optJSONObject("req_0");
         parseSearch(r0 == null ? null : r0.optJSONObject("data"), out);

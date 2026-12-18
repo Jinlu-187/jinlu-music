@@ -1,10 +1,10 @@
-# 金鹿Music（jinlu-music）
+# Eva Music（jinlu-music）
 
-一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌单直连**，米黄云朵皮肤，可换配色和自定义背景。
+Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌单直连**，米黄云朵皮肤，可换配色和自定义背景。
 
-- 版本：1.01（versionCode 2）
+- 版本：1.02（versionCode 3）
 - 包名：`com.jinlu.music`
-- 安装包：`jinlu-music-1.01.apk`
+- 安装包：`eva-music-1.02.apk`
 - 最低系统：Android 5.0（API 21），目标 Android 14（API 34）
 
 ## 功能
@@ -32,7 +32,7 @@
 ```bash
 # 修改 build.sh 里的 JAVA_HOME / SDK 路径后
 ./build.sh
-# 产物：jinlu-music-1.0.apk
+# 产物：eva-music-1.02.apk
 ```
 
 构建链路：`aapt2 compile/link → javac → d8 → zipalign → apksigner`。
@@ -50,6 +50,13 @@
 本项目仅用于个人学习和自用，不提供任何音乐内容，不破解版权保护，不用于商业用途。音乐版权归各版权方所有。
 
 ## 版本记录
+
+### 1.02
+- 改名 **Eva Music**，图标改为满版米黄底、超大卡通音符，去掉方框。
+- **修复「有豪华绿钻却一首歌都播不出来」**：播放地址接口补上网页端必需的 `sign` 签名（`zza` + 随机串 + `md5("CJBPACrRuNy7" + data)`）与 `filename` 字段，并支持 m4a / mp3 / flac 三档音质依次尝试。
+- 新增 WebView 兜底通道：直连接口拿不到地址时，用隐藏网页以登录态再取一次。
+- 歌单与搜索请求同样改为带签名发起，另有旧接口兜底。
+- 诊断信息补充签名请求与换音质结果，便于定位后续问题。
 
 ### 1.01
 - 修掉一个关键 bug：从 Cookie 里取 uin 时没去掉前导 0（`o0123456789` → `0123456789`），导致读到的是空账号，登录后永远「读不到歌单」。

@@ -19,7 +19,7 @@ $BT/aapt2 link -o build/unsigned.apk -I "$AJ" \
   -R build/res.zip \
   --java build/gen \
   --min-sdk-version 21 --target-sdk-version 34 \
-  --version-code 2 --version-name 1.01 \
+  --version-code 3 --version-name 1.02 \
   --auto-add-overlay
 
 echo "== javac =="
@@ -42,8 +42,8 @@ if [ ! -f jinlu.keystore ]; then
 fi
 
 $BT/apksigner sign --ks jinlu.keystore --ks-pass pass:jinlu123456 --key-pass pass:jinlu123456 \
-  --out jinlu-music-1.01.apk build/aligned.apk
+  --out eva-music-1.02.apk build/aligned.apk
 
-$BT/apksigner verify --print-certs jinlu-music-1.01.apk | head -5
-ls -lh jinlu-music-1.01.apk
+$BT/apksigner verify --print-certs eva-music-1.02.apk | head -5
+ls -lh eva-music-1.02.apk
 echo "BUILD OK"
