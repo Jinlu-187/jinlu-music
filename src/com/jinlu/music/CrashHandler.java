@@ -30,7 +30,7 @@ public class CrashHandler implements Thread.UncaughtExceptionHandler {
             StringBuilder sb = new StringBuilder();
             sb.append("时间：").append(new java.util.Date().toString()).append("\n");
             sb.append("线程：").append(t.getName()).append("\n");
-            sb.append("版本：1.02\n\n");
+            sb.append("版本：").append(BuildInfo.VERSION).append("\n\n");
             sb.append(android.util.Log.getStackTraceString(e));
             FileOutputStream out = new FileOutputStream(new File(ctx.getFilesDir(), FILE));
             out.write(sb.toString().getBytes("UTF-8"));

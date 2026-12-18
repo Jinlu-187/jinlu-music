@@ -13,13 +13,30 @@ mkdir -p build/gen build/classes build/dex
 echo "== aapt2 compile =="
 $BT/aapt2 compile --dir res -o build/res.zip
 
+VN=$(sed -n 1p VERSION | tr -d ' \r\n')
+VC=$(sed -n 2p VERSION | tr -d ' \r\n')
+echo "== version $VN ($VC) =="
+mkdir -p build/gen/com/jinlu/music
+cat > build/gen/com/jinlu/music/BuildInfo.java <<EOF
+package com.jinlu.music;
+
+public class BuildInfo {
+    public static final String VERSION = "$VN";
+    public static final int VERSION_CODE = $VC;
+    public static final String APP_NAME = "Eva Music";
+}
+EOF
+sed -e "s/android:versionCode=\"[0-9]*\"/android:versionCode=\"$VC\"/" \
+    -e "s/android:versionName=\"[^\"]*\"/android:versionName=\"$VN\"/" \
+    AndroidManifest.xml > build/AndroidManifest.xml
+grep -o 'android:version[A-Za-z]*="[^"]*"' build/AndroidManifest.xml
+
 echo "== aapt2 link =="
 $BT/aapt2 link -o build/unsigned.apk -I "$AJ" \
-  --manifest AndroidManifest.xml \
+  --manifest build/AndroidManifest.xml \
   -R build/res.zip \
   --java build/gen \
   --min-sdk-version 21 --target-sdk-version 34 \
-  --version-code 4 --version-name 1.03 \
   --auto-add-overlay
 
 echo "== javac =="
@@ -42,8 +59,8 @@ if [ ! -f jinlu.keystore ]; then
 fi
 
 $BT/apksigner sign --ks jinlu.keystore --ks-pass pass:jinlu123456 --key-pass pass:jinlu123456 \
-  --out eva-music-1.03.apk build/aligned.apk
+  --out eva-music-$VN.apk build/aligned.apk
 
-$BT/apksigner verify --print-certs eva-music-1.03.apk | head -5
-ls -lh eva-music-1.03.apk
+$BT/apksigner verify --print-certs eva-music-$VN.apk | head -5
+ls -lh eva-music-$VN.apk
 echo "BUILD OK"

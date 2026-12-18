@@ -215,7 +215,7 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private void showDiag() {
         String info = "登录 uin：" + (QQApi.uinValue().length() == 0 ? "未登录" : QQApi.uinValue())
-                + "\n版本：1.02\n\n" + QQApi.diagText();
+                + "\n版本：" + BuildInfo.VERSION + "\n\n" + QQApi.diagText();
         final String text = info;
         new AlertDialog.Builder(this)
                 .setTitle("诊断信息")
@@ -993,7 +993,7 @@ public class MainActivity extends Activity implements Player.Listener {
                 showDiag();
             }
         }));
-        panel.addView(note("Eva Music 1.021\n本地曲库播放 + QQ 音乐歌单直连。\n所有数据只存本机，没有自建服务器。\nQQ 音乐部分走的是官方网页登录后的接口，仅限个人自用，请低频使用以免触发风控。"));
+        panel.addView(note("Eva Music " + BuildInfo.VERSION + "\n本地曲库播放 + QQ 音乐歌单直连。\n所有数据只存本机，没有自建服务器。\nQQ 音乐部分走的是官方网页登录后的接口，仅限个人自用，请低频使用以免触发风控。"));
     }
 
     // ---------------- 通用控件 ----------------

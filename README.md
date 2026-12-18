@@ -25,6 +25,12 @@ Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌
 - 歌单、歌曲地址、音频流全部直连腾讯的域名；
 - 本地播放不上传任何数据。
 
+## 版本号规则
+
+版本号只有一个来源：根目录的 `VERSION` 文件（第一行 versionName，第二行 versionCode）。
+`build.sh` 会据此生成 `BuildInfo.java`、改写清单里的 versionCode/versionName，并给安装包命名。
+所以 app 里「关于」和「诊断信息」显示的版本、手机系统设置里的版本、APK 文件名三者永远一致。
+
 ## 构建
 
 需要 JDK 17 + Android SDK（platform android-34、build-tools 34.0.0），命令行直接打包，不用 Android Studio：
