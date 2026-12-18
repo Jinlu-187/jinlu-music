@@ -182,6 +182,37 @@ public class QQApi {
 
     // ---------------- 我的歌单 ----------------
 
+    /** 私有歌单请求体 */
+    private static JSONObject playlistBody() throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("comm", comm());
+        JSONObject req = new JSONObject();
+        req.put("module", "music.musicasset.PlaylistBaseRead");
+        req.put("method", "GetPlaylistByUin");
+        JSONObject p = new JSONObject();
+        p.put("uin", uin);
+        req.put("param", p);
+        body.put("req_0", req);
+        return body;
+    }
+
+    public static String playlistsUrl() throws Exception {
+        return signedUrl(playlistBody().toString());
+    }
+
+    /** 直接从返回 JSON 里解析歌单（给网页通道用） */
+    public static List<Song.Playlist> parsePlaylists(String json) {
+        List<Song.Playlist> out = new ArrayList<>();
+        try {
+            if (json == null || json.length() == 0) return out;
+            JSONObject o = new JSONObject(stripJsonp(json));
+            collectDiss(o, out, 0);
+        } catch (Throwable t) {
+            log("解析歌单失败 " + t);
+        }
+        return out;
+    }
+
     public static List<Song.Playlist> playlists() {
         List<Song.Playlist> out = new ArrayList<>();
         log("=== 读取歌单 uin=" + uin + " cookieLen=" + (cookie == null ? 0 : cookie.length()) + " ===");
@@ -304,7 +335,7 @@ public class QQApi {
 
     // ---------------- 歌单里的歌 ----------------
 
-    public static List<Song> songs(String dissid) throws Exception {
+    private static JSONObject dissBody(String dissid) throws Exception {
         JSONObject body = new JSONObject();
         body.put("comm", comm());
         JSONObject req = new JSONObject();
@@ -319,14 +350,23 @@ public class QQApi {
         p.put("song_num", 300);
         req.put("param", p);
         body.put("req_0", req);
+        return body;
+    }
 
-        JSONObject resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
-        JSONObject r0 = resp.optJSONObject("req_0");
-        if (r0 == null) throw new Exception("歌单读取失败");
-        JSONObject data = r0.optJSONObject("data");
-        if (data == null) throw new Exception("歌单读取失败");
-        JSONArray list = data.optJSONArray("songlist");
+    public static String dissUrl(String dissid) throws Exception {
+        return signedUrl(dissBody(dissid).toString());
+    }
+
+    /** 从歌单详情 JSON 解析歌曲（给网页通道用） */
+    public static List<Song> parseSongs(String json) throws Exception {
         List<Song> out = new ArrayList<>();
+        if (json == null || json.length() == 0) return out;
+        JSONObject resp = new JSONObject(stripJsonp(json));
+        JSONObject r0 = resp.optJSONObject("req_0");
+        if (r0 == null) return out;
+        JSONObject data = r0.optJSONObject("data");
+        if (data == null) return out;
+        JSONArray list = data.optJSONArray("songlist");
         if (list == null) return out;
         for (int i = 0; i < list.length(); i++) {
             JSONObject o = list.optJSONObject(i);
@@ -356,6 +396,18 @@ public class QQApi {
             out.add(Song.qq(name, singer, albumName, mid, cover, dur));
         }
         return out;
+    }
+
+    public static List<Song> songs(String dissid) throws Exception {
+        JSONObject body = dissBody(dissid);
+        String json = null;
+        try {
+            json = getJson(signedUrl(body.toString())).toString();
+        } catch (Throwable t) {
+            log("歌单详情签名请求失败 " + t);
+        }
+        if (json == null) json = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body).toString();
+        return parseSongs(json);
     }
 
     // ---------------- 播放地址 ----------------
@@ -452,8 +504,7 @@ public class QQApi {
     /** 网页内请求用的 GET 地址（给 WebView 兜底） */
     public static String vkeyGetUrl(String mid) {
         try {
-            String data = vkeyRequest(mid).toString();
-            return "https://u.y.qq.com/cgi-bin/musicu.fcg?format=json&data=" + URLEncoder.encode(data, "UTF-8");
+            return signedUrl(vkeyRequest(mid).toString());
         } catch (Throwable t) {
             return null;
         }

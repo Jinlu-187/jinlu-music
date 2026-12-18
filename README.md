@@ -2,9 +2,9 @@
 
 Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌单直连**，米黄云朵皮肤，可换配色和自定义背景。
 
-- 版本：1.02（versionCode 3）
+- 版本：1.03（versionCode 4）
 - 包名：`com.jinlu.music`
-- 安装包：`eva-music-1.02.apk`
+- 安装包：`eva-music-1.03.apk`
 - 最低系统：Android 5.0（API 21），目标 Android 14（API 34）
 
 ## 功能
@@ -32,7 +32,7 @@ Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌
 ```bash
 # 修改 build.sh 里的 JAVA_HOME / SDK 路径后
 ./build.sh
-# 产物：eva-music-1.02.apk
+# 产物：eva-music-1.03.apk
 ```
 
 构建链路：`aapt2 compile/link → javac → d8 → zipalign → apksigner`。
@@ -50,6 +50,11 @@ Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌
 本项目仅用于个人学习和自用，不提供任何音乐内容，不破解版权保护，不用于商业用途。音乐版权归各版权方所有。
 
 ## 版本记录
+
+### 1.03
+- **请求通道改为「App 内置网页优先」**：歌单、歌单详情、播放地址都先由内置 WebView（浏览器内核，自带真实登录 Cookie，包含 HttpOnly 的会员密钥 `qm_keyst`）发起，直连接口只作为兜底。上一版用 Java 自己拼 Cookie，拿不到 HttpOnly 的会员密钥，服务器就当成未登录，于是每首歌都返回空地址。
+- 网页通道与直连通道的结果都会写进「诊断信息」，含返回长度与前 240 字。
+- 歌单/歌曲/播放地址三处都有双通道兜底。
 
 ### 1.02
 - 改名 **Eva Music**，图标改为满版米黄底、超大卡通音符，去掉方框。
