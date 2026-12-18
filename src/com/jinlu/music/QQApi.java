@@ -559,11 +559,25 @@ public class QQApi {
             String purl = one == null ? "" : one.optString("purl", "");
             log("vkey purl=" + (purl.length() > 0 ? purl.substring(0, Math.min(60, purl.length())) : "空"));
             if (purl.length() == 0) return null;
+            if (purl.startsWith("http")) return purl;
+            // 拼 sip 时斜杠必须补齐，否则会拼成 aqqmusic.tc.qq.comC400xxx.m4a 这种坏域名
+            if (purl.startsWith("/")) purl = purl.substring(1);
             String sip = "";
             JSONArray sips = data.optJSONArray("sip");
-            if (sips != null && sips.length() > 0) sip = sips.optString(0, "");
-            if (sip.endsWith("/")) sip = sip.substring(0, sip.length() - 1);
-            return sip + purl;
+            if (sips != null) {
+                for (int i = 0; i < sips.length(); i++) {
+                    String one2 = sips.optString(i, "");
+                    if (one2.startsWith("http")) {
+                        sip = one2;
+                        break;
+                    }
+                }
+            }
+            if (sip.length() == 0) sip = "http://aqqmusic.tc.qq.com/";
+            if (!sip.endsWith("/")) sip = sip + "/";
+            String full = sip + purl;
+            log("完整地址 " + full.substring(0, Math.min(90, full.length())));
+            return full;
         } catch (Throwable t) {
             log("vkey 解析失败 " + t);
             return null;

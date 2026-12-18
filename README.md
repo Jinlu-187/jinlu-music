@@ -2,9 +2,9 @@
 
 Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌单直连**，米黄云朵皮肤，可换配色和自定义背景。
 
-- 版本：1.04（versionCode 5）
+- 版本：1.05（versionCode 6）
 - 包名：`com.jinlu.music`
-- 安装包：`eva-music-1.04.apk`
+- 安装包：`eva-music-1.05.apk`
 - 最低系统：Android 5.0（API 21），目标 Android 14（API 34）
 
 ## 功能
@@ -38,7 +38,7 @@ Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌
 ```bash
 # 修改 build.sh 里的 JAVA_HOME / SDK 路径后
 ./build.sh
-# 产物：eva-music-1.04.apk
+# 产物：eva-music-1.05.apk
 ```
 
 构建链路：`aapt2 compile/link → javac → d8 → zipalign → apksigner`。
@@ -56,6 +56,11 @@ Eva Music，一个自用的安卓音乐播放器：**本地曲库 + QQ 音乐歌
 本项目仅用于个人学习和自用，不提供任何音乐内容，不破解版权保护，不用于商业用途。音乐版权归各版权方所有。
 
 ## 版本记录
+
+### 1.05
+- **修复致命的地址拼接 bug**：`sip`（`http://aqqmusic.tc.qq.com/`）末尾的斜杠被去掉后直接接 `purl`，拼成 `aqqmusic.tc.qq.comC400xxx.m4a` 这种坏域名，必然 `UnknownHostException`，所以每首歌都播不了。现在正确拼成 `/C400xxx.m4a`。
+- sip 优先取 https，取不到再退回 http。
+- 完整播放地址写进诊断信息，方便核对。
 
 ### 1.04
 - 播放地址拿到后先做一次真实可达性探测（Range 请求），200/206 才交给播放器，避免「地址有了但文件 404」。
