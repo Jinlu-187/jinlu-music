@@ -56,6 +56,34 @@ public class SkinStore {
         sp(c).edit().remove("qq_cookie").remove("qq_uin").remove("qq_nick").apply();
     }
 
+    // ---- 听完自动移出歌单 ----
+
+    public static boolean autoRemove(Context c) {
+        return sp(c).getBoolean("auto_remove", false);
+    }
+
+    public static void setAutoRemove(Context c, boolean on) {
+        sp(c).edit().putBoolean("auto_remove", on).apply();
+    }
+
+    /** 触发阈值，百分比 */
+    public static int autoRemovePercent(Context c) {
+        return sp(c).getInt("auto_remove_pct", 90);
+    }
+
+    public static void setAutoRemovePercent(Context c, int pct) {
+        sp(c).edit().putInt("auto_remove_pct", pct).apply();
+    }
+
+    /** true = 每次都问一下；false = 直接移出 */
+    public static boolean autoRemoveAsk(Context c) {
+        return sp(c).getBoolean("auto_remove_ask", true);
+    }
+
+    public static void setAutoRemoveAsk(Context c, boolean ask) {
+        sp(c).edit().putBoolean("auto_remove_ask", ask).apply();
+    }
+
     public static String localDir(Context c) {
         return sp(c).getString("local_dir", "");
     }

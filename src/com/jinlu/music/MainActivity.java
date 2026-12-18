@@ -72,6 +72,12 @@ public class MainActivity extends Activity implements Player.Listener {
     private WebView probe;
     private WebCb webCb;
 
+    /** 当前打开的歌单（自动移出只对它生效） */
+    private Song.Playlist curPlaylist;
+    /** 本轮已经处理过的歌曲 mid，避免重复弹窗 */
+    private final java.util.HashSet<String> autoDone = new java.util.HashSet<>();
+    private final Handler tick = new Handler(Looper.getMainLooper());
+
     interface WebCb {
         void onJson(String s);
     }
@@ -146,6 +152,18 @@ public class MainActivity extends Activity implements Player.Listener {
                 } else if (o instanceof Hdr) {
                     handleHeader((Hdr) o);
                 }
+            }
+        });
+
+        list.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override
+            public boolean onItemLongClick(AdapterView<?> parent, View view, int pos, long id) {
+                Object o = rows.get(pos);
+                if (o instanceof Song && ((Song) o).source == Song.SRC_QQ) {
+                    songMenu((Song) o);
+                    return true;
+                }
+                return false;
             }
         });
 
@@ -590,6 +608,7 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private void renderPlaylists() {
         qqInSongs = false;
+        curPlaylist = null;
         rows.clear();
         rows.add(new Hdr("我的歌单 · uin " + QQApi.uinValue() + "（点这里刷新）", "refresh"));
         rows.add(new Hdr("🔍 搜索歌曲 / 粘贴歌单链接", "search"));
@@ -650,12 +669,15 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private void applySongs(Song.Playlist p, List<Song> f) {
         try {
+            curPlaylist = p;
             qqSongs.clear();
             qqSongs.addAll(f);
             qqInSongs = true;
             rows.clear();
             rows.add(new Hdr("‹ 返回我的歌单", "back"));
-            rows.add(new Hdr(p.name + " · " + f.size() + " 首", "noop"));
+            rows.add(new Hdr(p.name + " · " + f.size() + " 首（长按歌曲可移出歌单）", "noop"));
+            int rm = RemovedStore.all(this).size();
+            if (rm > 0) rows.add(new Hdr("🧹 已移出 " + rm + " 首 · 点这里撤回", "removed"));
             rows.addAll(f);
             adapter.notifyDataSetChanged();
             list.setSelection(0);
@@ -780,6 +802,8 @@ public class MainActivity extends Activity implements Player.Listener {
             showQQ();
         } else if ("back".equals(h.action)) {
             renderPlaylists();
+        } else if ("removed".equals(h.action)) {
+            showRemoved();
         }
     }
 
@@ -967,6 +991,192 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
 
+    // ---------------- 移出歌单（听完清理） ----------------
+
+    private void songMenu(final Song s) {
+        if (curPlaylist == null) {
+            hint("先打开一个歌单，再长按歌曲");
+            return;
+        }
+        if (isLikePlaylist(curPlaylist)) {
+            hint("「我喜欢」不参与移出，避免误删收藏");
+            return;
+        }
+        String[] items = new String[]{"从这个歌单移出", "播放这首", "取消"};
+        new AlertDialog.Builder(this)
+                .setTitle(s.title + (s.artist.length() > 0 ? " - " + s.artist : ""))
+                .setItems(items, new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        if (w == 0) doRemove(curPlaylist, s);
+                        else if (w == 1) {
+                            int idx = qqSongs.indexOf(s);
+                            resolveAndPlay(qqSongs, idx < 0 ? 0 : idx);
+                        }
+                    }
+                })
+                .show();
+    }
+
+    private boolean isLikePlaylist(Song.Playlist p) {
+        return p != null && (p.dirId == 201 || "我喜欢".equals(p.name));
+    }
+
+    private void doRemove(final Song.Playlist pl, final Song s) {
+        if (pl == null || isLikePlaylist(pl)) {
+            hint("这个歌单不支持移出");
+            return;
+        }
+        if (!QQApi.loggedIn()) {
+            hint("请先登录 QQ 音乐");
+            return;
+        }
+        if (s.songId <= 0) {
+            hint("这首歌缺少歌曲 id，读一次歌单再试");
+            return;
+        }
+        String url = null;
+        try {
+            url = QQApi.delSongUrl(pl, s);
+        } catch (Throwable t) {
+            QQApi.log("构造成移出地址失败 " + t);
+        }
+        if (url == null) {
+            hint("移出失败：地址构造异常");
+            return;
+        }
+        hint("正在移出《" + s.title + "》…");
+        final String finalUrl = url;
+        webGet("移出歌单", finalUrl, 30000, new WebCb() {
+            @Override
+            public void onJson(String json) {
+                if (!QQApi.parseWrite(json, "移出歌单")) {
+                    hint("移出失败，腾讯那边没同意，可到诊断信息看返回");
+                    return;
+                }
+                RemovedStore.add(MainActivity.this, pl, s);
+                qqSongs.remove(s);
+                applySongs(pl, new ArrayList<>(qqSongs));
+                hint("已移出《" + s.title + "》，可在「已移出」里撤回");
+            }
+        });
+    }
+
+    private void showRemoved() {
+        list.setVisibility(View.GONE);
+        panelScroll.setVisibility(View.VISIBLE);
+        panel.removeAllViews();
+
+        final List<RemovedStore.Rec> all = RemovedStore.all(this);
+        panel.addView(sectionTitle("已移出记录（" + all.size() + " 首）"));
+        panel.addView(note("点一首可以撤回，重新加回原来的歌单。记录只存在本机。"));
+        if (all.isEmpty()) {
+            panel.addView(note("还没有记录。"));
+        }
+        for (final RemovedStore.Rec r : all) {
+            panel.addView(button("撤回  " + r.label(), SkinStore.accent(this), new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    restoreOne(r);
+                }
+            }));
+        }
+        if (!all.isEmpty()) {
+            panel.addView(button("清空记录", 0xFFB79BD6, new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    RemovedStore.clear(MainActivity.this);
+                    showRemoved();
+                }
+            }));
+        }
+        panel.addView(button("‹ 返回歌单", 0xFFD9A26B, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (curPlaylist != null) applySongs(curPlaylist, new ArrayList<>(qqSongs));
+                else renderPlaylists();
+            }
+        }));
+    }
+
+    private void restoreOne(final RemovedStore.Rec r) {
+        String url = null;
+        try {
+            url = QQApi.addSongUrl(r.playlist(), r.song());
+        } catch (Throwable t) {
+            QQApi.log("构造成加回地址失败 " + t);
+        }
+        if (url == null) {
+            hint("撤回失败：地址构造异常");
+            return;
+        }
+        hint("正在撤回《" + r.title + "》…");
+        webGet("加回歌单", url, 30000, new WebCb() {
+            @Override
+            public void onJson(String json) {
+                if (!QQApi.parseWrite(json, "加回歌单")) {
+                    hint("撤回失败，可在诊断信息看返回");
+                    return;
+                }
+                RemovedStore.remove(MainActivity.this, r);
+                hint("已加回「" + r.playlistName + "」");
+                showRemoved();
+            }
+        });
+    }
+
+    /** 播到设定比例就移出当前歌单 */
+    private void tryAutoRemove() {
+        try {
+            if (!SkinStore.autoRemove(this)) return;
+            if (curPlaylist == null || isLikePlaylist(curPlaylist)) return;
+            if (!QQApi.loggedIn()) return;
+            Player p = Player.get(this);
+            Song s = p.current;
+            if (s == null || s.source != Song.SRC_QQ || s.songmid.length() == 0) return;
+            if (autoDone.contains(s.songmid)) return;
+            int dur = p.duration();
+            if (dur <= 0) return;
+            final int pct = (int) (p.position() * 100L / dur);
+            if (pct < SkinStore.autoRemovePercent(this)) return;
+            autoDone.add(s.songmid);
+            final Song target = s;
+            final Song.Playlist list = curPlaylist;
+            if (SkinStore.autoRemoveAsk(this)) {
+                new AlertDialog.Builder(this)
+                        .setTitle("移出这个歌单？")
+                        .setMessage("《" + target.title + "》已经听了 " + pct + "% 。\n\n从「" + list.name + "」里移出吗？")
+                        .setPositiveButton("移出", new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int w) {
+                                doRemove(list, target);
+                            }
+                        })
+                        .setNeutralButton("以后不再问", new android.content.DialogInterface.OnClickListener() {
+                            @Override
+                            public void onClick(android.content.DialogInterface d, int w) {
+                                SkinStore.setAutoRemoveAsk(MainActivity.this, false);
+                                doRemove(list, target);
+                            }
+                        })
+                        .setNegativeButton("留着", null)
+                        .show();
+            } else {
+                doRemove(list, target);
+            }
+        } catch (Throwable t) {
+            QQApi.log("自动移出出错 " + t);
+        }
+    }
+
+    private final Runnable autoTick = new Runnable() {
+        @Override
+        public void run() {
+            tryAutoRemove();
+            tick.postDelayed(this, 3000);
+        }
+    };
+
     // ---------------- 皮肤页 ----------------
 
     private void showSkin() {
@@ -1041,6 +1251,53 @@ public class MainActivity extends Activity implements Player.Listener {
             }
         });
         panel.addView(sw);
+
+        panel.addView(sectionTitle("听歌清理"));
+        TextView autoSw = new TextView(this);
+        autoSw.setText(SkinStore.autoRemove(this)
+                ? "听完自动移出当前歌单：开启（点一下关闭）"
+                : "听完自动移出当前歌单：关闭（点一下开启）");
+        autoSw.setTextColor(0xFF6B5740);
+        autoSw.setTextSize(14);
+        autoSw.setPadding(dp(14), dp(14), dp(14), dp(14));
+        autoSw.setBackgroundResource(R.drawable.bg_card);
+        autoSw.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SkinStore.setAutoRemove(MainActivity.this, !SkinStore.autoRemove(MainActivity.this));
+                showSkin();
+            }
+        });
+        panel.addView(autoSw);
+
+        final int pctNow = SkinStore.autoRemovePercent(this);
+        panel.addView(button("触发条件：听到 " + pctNow + "%（点一下切换）", 0xFF8FB98A, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                int now = SkinStore.autoRemovePercent(MainActivity.this);
+                int next = now == 70 ? 90 : (now == 90 ? 100 : 70);
+                SkinStore.setAutoRemovePercent(MainActivity.this, next);
+                showSkin();
+            }
+        }));
+
+        panel.addView(button(SkinStore.autoRemoveAsk(this) ? "移出前确认：开启（点一下关闭）" : "移出前确认：关闭（点一下开启）",
+                0xFF7FA8D9, new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        SkinStore.setAutoRemoveAsk(MainActivity.this, !SkinStore.autoRemoveAsk(MainActivity.this));
+                        showSkin();
+                    }
+                }));
+
+        final int rmCount = RemovedStore.all(this).size();
+        panel.addView(button("已移出记录（" + rmCount + " 首）· 可撤回", 0xFFB79BD6, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showRemoved();
+            }
+        }));
+        panel.addView(note("只对当前打开的歌单生效，「我喜欢」永远不动。\n手动移出：在歌单里长按任意一首歌。"));
 
         panel.addView(sectionTitle("关于"));
         panel.addView(button("诊断信息（排查问题用）", 0xFFB79BD6, new View.OnClickListener() {
@@ -1246,11 +1503,14 @@ public class MainActivity extends Activity implements Player.Listener {
         super.onResume();
         Player.get(this).setListener(this);
         updMini();
+        tick.removeCallbacks(autoTick);
+        tick.postDelayed(autoTick, 3000);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        tick.removeCallbacks(autoTick);
         Player.get(this).setListener(null);
     }
 

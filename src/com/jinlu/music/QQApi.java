@@ -161,11 +161,32 @@ public class QQApi {
         return "zza" + randStr(11) + md5(SIGN_KEY + data);
     }
 
+    /** 取 Cookie 里某个值 */
+    public static String cookieValue(String key) {
+        if (cookie == null) return "";
+        for (String part : cookie.split(";")) {
+            String t = part.trim();
+            int i = t.indexOf('=');
+            if (i > 0 && t.substring(0, i).equals(key)) return t.substring(i + 1);
+        }
+        return "";
+    }
+
+    /** 网页端的 g_tk（bkn），写操作要靠它过校验 */
+    public static int gtK() {
+        String key = cookieValue("skey");
+        if (key.length() == 0) key = cookieValue("p_skey");
+        if (key.length() == 0) return 5381;
+        int hash = 5381;
+        for (int i = 0; i < key.length(); i++) hash += (hash << 5) + key.charAt(i);
+        return hash & 0x7fffffff;
+    }
+
     /** 带 sign 的 musicu 请求地址（网页端就是这么发的） */
     public static String signedUrl(String data) throws Exception {
         String rnd = String.valueOf((long) (Math.random() * 1e15));
         return "https://u.y.qq.com/cgi-bin/musicu.fcg?-=getplaysongvkey" + rnd
-                + "&g_tk=5381&sign=" + signFor(data)
+                + "&g_tk=" + gtK() + "&sign=" + signFor(data)
                 + "&loginUin=" + (uin.length() == 0 ? "0" : uin)
                 + "&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0"
                 + "&platform=yqq.json&needNewCode=0&data=" + URLEncoder.encode(data, "UTF-8");
@@ -277,9 +298,19 @@ public class QQApi {
     }
 
     private static void add(List<Song.Playlist> out, String id, String name, String cover, int count) {
-        for (Song.Playlist p : out) if (p.id.equals(id)) return;
+        add(out, id, name, cover, count, 0);
+    }
+
+    private static void add(List<Song.Playlist> out, String id, String name, String cover, int count, long dirId) {
+        for (Song.Playlist p : out) {
+            if (p.id.equals(id)) {
+                if (p.dirId == 0 && dirId > 0) p.dirId = dirId;
+                return;
+            }
+        }
         Song.Playlist p = new Song.Playlist();
         p.id = id;
+        p.dirId = dirId;
         p.name = name == null || name.length() == 0 ? "歌单" : name;
         p.cover = cover == null ? "" : cover;
         p.count = count;
@@ -294,11 +325,15 @@ public class QQApi {
             String id = null;
             String k = optString(o, "dissid", "tid");
             if (k != null && k.length() > 0 && !k.equals("0")) id = k;
+            long dirId = 0;
+            Object dv = o.opt("dirId");
+            if (dv instanceof Number) dirId = ((Number) dv).longValue();
+            else if (dv != null && String.valueOf(dv).matches("\\d+")) dirId = Long.parseLong(String.valueOf(dv));
             if (id != null) {
                 String name = optString(o, "dissname", "title", "dirName", "name");
                 String cover = optString(o, "logo", "picurl", "coverUrlStr", "picUrl", "pic");
                 int cnt = optInt(o, "songnum", "songNum", "song_count");
-                if (name != null && name.length() > 0) add(out, id, name, cover, cnt);
+                if (name != null && name.length() > 0) add(out, id, name, cover, cnt, dirId);
             }
             Iterator<String> it = o.keys();
             while (it.hasNext()) collectDiss(o.opt(it.next()), out, depth + 1);
@@ -474,7 +509,10 @@ public class QQApi {
             String cover = albumMid.length() > 0
                     ? "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg" : "";
             long dur = o.optLong("interval", 0) * 1000L;
-            out.add(Song.qq(name, singer, albumName, mid, cover, dur));
+            Song one = Song.qq(name, singer, albumName, mid, cover, dur);
+            one.songId = o.optLong("id", 0);
+            one.songType = o.optInt("type", 0);
+            out.add(one);
         }
         return out;
     }
@@ -489,6 +527,55 @@ public class QQApi {
         }
         if (json == null) json = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body).toString();
         return parseSongs(json);
+    }
+
+    // ---------------- 歌单写操作 ----------------
+
+    private static JSONObject writeBody(String method, Song.Playlist pl, Song song) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("comm", comm());
+        JSONObject req = new JSONObject();
+        req.put("module", "music.musicasset.PlaylistDetailWrite");
+        req.put("method", method);
+        JSONObject p = new JSONObject();
+        if (pl.dirId <= 0) throw new Exception("这个歌单缺少 dirId，不能改动");
+        if (pl.dirId == 201) throw new Exception("「我喜欢」不参与改动");
+        p.put("dirId", pl.dirId);
+        p.put("tid", Long.parseLong(pl.id));
+        JSONArray arr = new JSONArray();
+        JSONObject one = new JSONObject();
+        one.put("songId", song.songId);
+        one.put("songType", song.songType);
+        arr.put(one);
+        p.put("v_songInfo", arr);
+        req.put("param", p);
+        body.put("req_0", req);
+        return body;
+    }
+
+    /** 把一首歌从歌单移出 */
+    public static String delSongUrl(Song.Playlist pl, Song song) throws Exception {
+        return signedUrl(writeBody("DelSonglist", pl, song).toString());
+    }
+
+    /** 把一首歌加回歌单（撤回用） */
+    public static String addSongUrl(Song.Playlist pl, Song song) throws Exception {
+        return signedUrl(writeBody("AddSonglist", pl, song).toString());
+    }
+
+    /** 解析写操作结果：成功 true，失败写进日志 */
+    public static boolean parseWrite(String json, String what) {
+        try {
+            JSONObject o = new JSONObject(stripJsonp(json));
+            int code = o.optInt("code", -1);
+            JSONObject r0 = o.optJSONObject("req_0");
+            int rc = r0 == null ? -1 : r0.optInt("code", -1);
+            log(what + " code=" + code + " req_code=" + rc + " " + snippet(json));
+            return code == 0 && rc == 0;
+        } catch (Throwable t) {
+            log(what + " 结果解析失败 " + t + " " + snippet(json));
+            return false;
+        }
     }
 
     // ---------------- 播放地址 ----------------
