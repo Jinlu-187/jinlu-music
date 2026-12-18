@@ -26,6 +26,24 @@ public class QQApi {
 
     public static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 
+    public static final StringBuilder DIAG = new StringBuilder();
+    public static String lastCookieRaw = "";
+
+    static void log(String m) {
+        if (DIAG.length() > 9000) DIAG.delete(0, DIAG.length() - 4000);
+        DIAG.append(m).append("\n");
+    }
+
+    public static String diagText() {
+        return DIAG.length() == 0 ? "暂无记录" : DIAG.toString();
+    }
+
+    private static String snippet(String s) {
+        if (s == null) return "null";
+        s = s.replace("\n", " ");
+        return s.length() > 260 ? s.substring(0, 260) + "…" : s;
+    }
+
     private static String cookie = "";
     private static String uin = "";
     private static String guid = String.valueOf(1000000000 + new Random().nextInt(899999999));
@@ -92,7 +110,8 @@ public class QQApi {
         InputStream in = code >= 400 ? con.getErrorStream() : con.getInputStream();
         String s = read(in);
         con.disconnect();
-        return new JSONObject(s);
+        log("POST " + url.replace("https://u.y.qq.com/cgi-bin/musicu.fcg", "musicu") + " http=" + code + " " + snippet(s));
+        return new JSONObject(stripJsonp(s));
     }
 
     private static JSONObject getJson(String url) throws Exception {
@@ -101,7 +120,17 @@ public class QQApi {
         InputStream in = code >= 400 ? con.getErrorStream() : con.getInputStream();
         String s = read(in);
         con.disconnect();
-        return new JSONObject(s);
+        log("POST " + url.replace("https://u.y.qq.com/cgi-bin/musicu.fcg", "musicu") + " http=" + code + " " + snippet(s));
+        return new JSONObject(stripJsonp(s));
+    }
+
+    private static String stripJsonp(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        int i = t.indexOf('(');
+        int j = t.lastIndexOf(')');
+        if (i > 0 && i < 20 && j > i) return t.substring(i + 1, j).trim();
+        return t;
     }
 
     private static JSONObject comm() throws Exception {
@@ -117,8 +146,9 @@ public class QQApi {
 
     public static List<Song.Playlist> playlists() {
         List<Song.Playlist> out = new ArrayList<>();
+        log("=== 读取歌单 uin=" + uin + " cookieLen=" + (cookie == null ? 0 : cookie.length()) + " ===");
 
-        // 1) musicu 私有歌单
+        // 1) musicu：私有歌单
         try {
             JSONObject body = new JSONObject();
             body.put("comm", comm());
@@ -126,38 +156,47 @@ public class QQApi {
             req.put("module", "music.musicasset.PlaylistBaseRead");
             req.put("method", "GetPlaylistByUin");
             JSONObject p = new JSONObject();
-            if (uin != null && uin.matches("\\d+")) p.put("uin", Long.parseLong(uin));
+            p.put("uin", uin);
             req.put("param", p);
             body.put("req_0", req);
-            collectDiss(postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body), out);
-        } catch (Throwable ignore) {
+            collectDiss(postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body), out, 0);
+            log("策略1 musicu 得到 " + out.size() + " 个");
+        } catch (Throwable t) {
+            log("策略1 失败：" + t);
         }
 
-        // 2) 旧版“创建的歌单”接口兜底
+        // 2) 旧版创建的歌单接口
         if (out.isEmpty()) {
             try {
-                collectDiss(getJson("https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin="
-                        + URLEncoder.encode(uin, "UTF-8") + "&format=json"), out);
-            } catch (Throwable ignore) {
+                collectDiss(getJson("https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin=" + uin
+                        + "&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0"), out, 0);
+                log("策略2 旧接口 得到 " + out.size() + " 个");
+            } catch (Throwable t) {
+                log("策略2 失败：" + t);
             }
         }
 
         // 3) 我喜欢的歌曲
         try {
             JSONObject fav = getJson("https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg"
-                    + "?cid=205360956&userid=" + URLEncoder.encode(uin, "UTF-8") + "&reqtype=3&format=json");
+                    + "?cid=205360956&userid=" + uin + "&reqtype=3&format=json");
             JSONObject data = fav.optJSONObject("data");
             if (data != null) {
                 JSONArray cd = data.optJSONArray("cdlist");
                 if (cd != null && cd.length() > 0) {
                     JSONObject one = cd.getJSONObject(0);
                     String id = one.optString("dissid", "");
-                    if (id.length() > 0) add(out, id, "我喜欢的歌曲", one.optString("logo", ""), one.optInt("songnum", 0));
+                    if (id.length() > 0) {
+                        add(out, id, "我喜欢的歌曲", one.optString("logo", ""), one.optInt("songnum", 0));
+                        log("策略3 我喜欢 id=" + id);
+                    }
                 }
             }
-        } catch (Throwable ignore) {
+        } catch (Throwable t) {
+            log("策略3 失败：" + t);
         }
 
+        log("=== 最终歌单数 " + out.size() + " ===");
         return out;
     }
 
@@ -172,8 +211,8 @@ public class QQApi {
     }
 
     /** 递归收集歌单节点，兼容几种不同返回结构 */
-    private static void collectDiss(Object node, List<Song.Playlist> out) {
-        if (node == null) return;
+    private static void collectDiss(Object node, List<Song.Playlist> out, int depth) {
+        if (node == null || depth > 12) return;
         if (node instanceof JSONObject) {
             JSONObject o = (JSONObject) node;
             String id = null;
@@ -186,10 +225,10 @@ public class QQApi {
                 if (name != null && name.length() > 0) add(out, id, name, cover, cnt);
             }
             Iterator<String> it = o.keys();
-            while (it.hasNext()) collectDiss(o.opt(it.next()), out);
+            while (it.hasNext()) collectDiss(o.opt(it.next()), out, depth + 1);
         } else if (node instanceof JSONArray) {
             JSONArray a = (JSONArray) node;
-            for (int i = 0; i < a.length(); i++) collectDiss(a.opt(i), out);
+            for (int i = 0; i < a.length(); i++) collectDiss(a.opt(i), out, depth + 1);
         }
     }
 
@@ -423,6 +462,7 @@ public class QQApi {
 
     public static String extractUin(String cookieStr) {
         if (cookieStr == null) return "";
+        lastCookieRaw = cookieStr;
         String[] parts = cookieStr.split(";");
         String wx = "", u = "", p = "";
         for (String s : parts) {
@@ -432,13 +472,17 @@ public class QQApi {
             else if (t.startsWith("p_uin=")) p = t.substring(6);
         }
         String pick = u.length() > 0 ? u : (wx.length() > 0 ? wx : p);
-        pick = pick.replace("o", "").replace("%40", "").trim();
+        pick = pick.replace("%40", "").trim();
+        if (pick.startsWith("o") || pick.startsWith("O")) pick = pick.substring(1);
         StringBuilder digits = new StringBuilder();
         for (int i = 0; i < pick.length(); i++) {
             char ch = pick.charAt(i);
             if (ch >= '0' && ch <= '9') digits.append(ch);
         }
-        return digits.toString();
+        // uin 是去掉前导 0 的纯数字
+        int k = 0;
+        while (k < digits.length() - 1 && digits.charAt(k) == '0') k++;
+        return digits.substring(k);
     }
 
     public static boolean hasKey(String cookieStr) {

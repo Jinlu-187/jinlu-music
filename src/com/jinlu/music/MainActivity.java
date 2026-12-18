@@ -76,6 +76,7 @@ public class MainActivity extends Activity implements Player.Listener {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        CrashHandler.install(this);
         setContentView(R.layout.activity_main);
         QQApi.init(this);
         Player.get(this);
@@ -156,6 +157,61 @@ public class MainActivity extends Activity implements Player.Listener {
         applySkin();
         setTab(TAB_LOCAL);
         restoreLocal();
+
+        ui.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                maybeShowCrash();
+            }
+        }, 700);
+    }
+
+    private void maybeShowCrash() {
+        final String log = CrashHandler.readLast(this);
+        if (log == null) return;
+        new AlertDialog.Builder(this)
+                .setTitle("上次运行崩溃了")
+                .setMessage(log.length() > 3000 ? log.substring(0, 3000) : log)
+                .setPositiveButton("复制给开发者", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        copyText(log);
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .setOnDismissListener(new android.content.DialogInterface.OnDismissListener() {
+                    @Override
+                    public void onDismiss(android.content.DialogInterface d) {
+                        CrashHandler.clear(MainActivity.this);
+                    }
+                })
+                .show();
+    }
+
+    private void copyText(String t) {
+        try {
+            android.content.ClipboardManager cm = (android.content.ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("jinlu", t));
+            hint("已复制到剪贴板");
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private void showDiag() {
+        String info = "登录 uin：" + (QQApi.uinValue().length() == 0 ? "未登录" : QQApi.uinValue())
+                + "\n版本：1.01\n\n" + QQApi.diagText();
+        final String text = info;
+        new AlertDialog.Builder(this)
+                .setTitle("诊断信息")
+                .setMessage(info.length() > 4000 ? info.substring(0, 4000) : info)
+                .setPositiveButton("复制", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        copyText(text);
+                    }
+                })
+                .setNegativeButton("关闭", null)
+                .show();
     }
 
     // ---------------- 皮肤 ----------------
@@ -188,13 +244,17 @@ public class MainActivity extends Activity implements Player.Listener {
         tabQq.setTypeface(null, t == TAB_QQ ? 1 : 0);
         tabSkin.setTypeface(null, t == TAB_SKIN ? 1 : 0);
 
-        if (t == TAB_LOCAL) {
-            qqInSongs = false;
-            showLocal();
-        } else if (t == TAB_QQ) {
-            showQQ();
-        } else {
-            showSkin();
+        try {
+            if (t == TAB_LOCAL) {
+                qqInSongs = false;
+                showLocal();
+            } else if (t == TAB_QQ) {
+                showQQ();
+            } else {
+                showSkin();
+            }
+        } catch (Throwable e) {
+            logError("切换标签", e);
         }
     }
 
@@ -349,18 +409,30 @@ public class MainActivity extends Activity implements Player.Listener {
     // ---------------- QQ 音乐 ----------------
 
     private void showQQ() {
-        if (!QQApi.loggedIn()) {
+        try {
+            if (!QQApi.loggedIn()) {
+                qqInSongs = false;
+                showQQLoginPanel();
+                return;
+            }
             qqInSongs = false;
-            showQQLoginPanel();
-            return;
+            if (playlists.isEmpty()) {
+                loadPlaylists();
+            } else {
+                renderPlaylists();
+            }
+        } catch (Throwable t) {
+            logError("打开 QQ 音乐页", t);
         }
-        if (qqInSongs) {
-            qqInSongs = false;
-        }
-        if (playlists.isEmpty()) {
-            loadPlaylists();
-        } else {
-            renderPlaylists();
+    }
+
+    private void logError(String where, Throwable t) {
+        String stack = android.util.Log.getStackTraceString(t);
+        QQApi.log("异常[" + where + "] " + stack);
+        try {
+            Toast.makeText(this, where + "出错：" + t.getClass().getSimpleName() + "，可在「皮肤 → 诊断信息」里看详情",
+                    Toast.LENGTH_LONG).show();
+        } catch (Throwable ignore) {
         }
     }
 
@@ -384,6 +456,42 @@ public class MainActivity extends Activity implements Player.Listener {
             }
         }));
         panel.addView(note("如果扫码页面打不开，可以在手机浏览器登录 y.qq.com，把 Cookie 复制过来粘贴。"));
+    }
+
+    private void showQQEmptyPanel() {
+        list.setVisibility(View.GONE);
+        panelScroll.setVisibility(View.VISIBLE);
+        panel.removeAllViews();
+        panel.addView(card("登录成功了，但没读到歌单",
+                "可能是接口返回空、账号里确实没有歌单，或者腾讯那边临时风控。可以先重试；还不行就看诊断信息，把里面的内容发我。"));
+        panel.addView(button("重新读取歌单", SkinStore.accent(this), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                playlists.clear();
+                loadPlaylists();
+            }
+        }));
+        panel.addView(button("查看诊断信息", 0xFFB79BD6, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDiag();
+            }
+        }));
+        panel.addView(button("用歌单链接听歌（不依赖我的歌单）", 0xFF8FB98A, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                searchQQ();
+            }
+        }));
+        panel.addView(button("退出登录，重新扫码", 0xFFD9A26B, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                QQApi.logout();
+                SkinStore.clearQQ(MainActivity.this);
+                playlists.clear();
+                showQQ();
+            }
+        }));
     }
 
     private void pasteCookie() {
@@ -422,13 +530,16 @@ public class MainActivity extends Activity implements Player.Listener {
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
-                        playlists.clear();
-                        playlists.addAll(got);
-                        if (playlists.isEmpty()) {
-                            hint("没读到歌单，可能是登录已过期，重新登录试试");
-                            showQQLoginPanel();
-                        } else {
-                            renderPlaylists();
+                        try {
+                            playlists.clear();
+                            playlists.addAll(got);
+                            if (playlists.isEmpty()) {
+                                showQQEmptyPanel();
+                            } else {
+                                renderPlaylists();
+                            }
+                        } catch (Throwable t) {
+                            logError("渲染歌单", t);
                         }
                     }
                 });
@@ -549,6 +660,14 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private void handleHeader(Hdr h) {
+        try {
+            handleHeaderInner(h);
+        } catch (Throwable t) {
+            logError("列表操作", t);
+        }
+    }
+
+    private void handleHeaderInner(Hdr h) {
         if ("scan".equals(h.action)) {
             ensurePermission();
         } else if ("folder".equals(h.action)) {
@@ -657,7 +776,13 @@ public class MainActivity extends Activity implements Player.Listener {
         panel.addView(sw);
 
         panel.addView(sectionTitle("关于"));
-        panel.addView(note("金鹿Music 1.0\n本地曲库播放 + QQ 音乐歌单直连。\n所有数据只存本机，没有自建服务器。\nQQ 音乐部分走的是官方网页登录后的接口，仅限个人自用，请低频使用以免触发风控。"));
+        panel.addView(button("诊断信息（排查问题用）", 0xFFB79BD6, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showDiag();
+            }
+        }));
+        panel.addView(note("金鹿Music 1.011\n本地曲库播放 + QQ 音乐歌单直连。\n所有数据只存本机，没有自建服务器。\nQQ 音乐部分走的是官方网页登录后的接口，仅限个人自用，请低频使用以免触发风控。"));
     }
 
     // ---------------- 通用控件 ----------------
@@ -761,6 +886,17 @@ public class MainActivity extends Activity implements Player.Listener {
 
         @Override
         public View getView(int i, View convert, ViewGroup parent) {
+            try {
+                return buildRow(i, parent);
+            } catch (Throwable t) {
+                TextView tv = new TextView(MainActivity.this);
+                tv.setText("这一行显示不出来");
+                tv.setPadding(dp(12), dp(12), dp(12), dp(12));
+                return tv;
+            }
+        }
+
+        private View buildRow(int i, ViewGroup parent) {
             Object o = rows.get(i);
             if (o instanceof Hdr) {
                 TextView t = new TextView(MainActivity.this);
@@ -874,9 +1010,14 @@ public class MainActivity extends Activity implements Player.Listener {
             SkinStore.setBgUri(this, u.toString());
             applySkin();
             hint("背景已更换");
-        } else if (req == 2001 && res == RESULT_OK) {
+        } else if (req == 2001) {
+            QQApi.init(this);
             playlists.clear();
-            showQQ();
+            if (res == RESULT_OK) {
+                showQQ();
+            } else {
+                showQQ();
+            }
         }
     }
 
