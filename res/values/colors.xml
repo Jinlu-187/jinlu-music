@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="cream">#FFF8E8</color>
+    <color name="cream_deep">#FBEACF</color>
+    <color name="card">#FFFFFBF2</color>
+    <color name="text_main">#4A3A2A</color>
+    <color name="text_sub">#9A8368</color>
+    <color name="accent">#E8A33D</color>
+</resources>

@@ -1,0 +1,447 @@
+package com.jinlu.music;
+
+import android.content.Context;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Random;
+
+/**
+ * QQ 音乐接口封装：全部直接访问腾讯服务器，不经过任何自建服务器。
+ * 登录态来自 WebView 扫码登录后拿到的 Cookie（uin + qm_keyst）。
+ */
+public class QQApi {
+
+    public static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+    private static String cookie = "";
+    private static String uin = "";
+    private static String guid = String.valueOf(1000000000 + new Random().nextInt(899999999));
+
+    public static void init(Context c) {
+        cookie = SkinStore.cookie(c);
+        uin = SkinStore.uin(c);
+    }
+
+    public static boolean loggedIn() {
+        return cookie != null && cookie.length() > 10 && uin != null && uin.length() > 0;
+    }
+
+    public static String uinValue() {
+        return uin;
+    }
+
+    public static void save(String ck, String u) {
+        cookie = ck;
+        uin = u;
+    }
+
+    public static void logout() {
+        cookie = "";
+        uin = "";
+    }
+
+    // ---------------- 基础请求 ----------------
+
+    private static String read(InputStream in) throws Exception {
+        BufferedReader br = new BufferedReader(new InputStreamReader(in, "UTF-8"));
+        StringBuilder sb = new StringBuilder();
+        String line;
+        while ((line = br.readLine()) != null) sb.append(line);
+        br.close();
+        return sb.toString();
+    }
+
+    private static HttpURLConnection open(String url, boolean post) throws Exception {
+        HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+        con.setConnectTimeout(12000);
+        con.setReadTimeout(18000);
+        con.setRequestProperty("User-Agent", UA);
+        con.setRequestProperty("Referer", "https://y.qq.com/");
+        con.setRequestProperty("Origin", "https://y.qq.com");
+        if (cookie != null && cookie.length() > 0) con.setRequestProperty("Cookie", cookie);
+        if (post) {
+            con.setRequestMethod("POST");
+            con.setDoOutput(true);
+            con.setRequestProperty("Content-Type", "application/json");
+        }
+        return con;
+    }
+
+    private static JSONObject postJson(String url, JSONObject body) throws Exception {
+        HttpURLConnection con = open(url, true);
+        byte[] data = body.toString().getBytes("UTF-8");
+        con.setFixedLengthStreamingMode(data.length);
+        OutputStream os = con.getOutputStream();
+        os.write(data);
+        os.flush();
+        os.close();
+        int code = con.getResponseCode();
+        InputStream in = code >= 400 ? con.getErrorStream() : con.getInputStream();
+        String s = read(in);
+        con.disconnect();
+        return new JSONObject(s);
+    }
+
+    private static JSONObject getJson(String url) throws Exception {
+        HttpURLConnection con = open(url, false);
+        int code = con.getResponseCode();
+        InputStream in = code >= 400 ? con.getErrorStream() : con.getInputStream();
+        String s = read(in);
+        con.disconnect();
+        return new JSONObject(s);
+    }
+
+    private static JSONObject comm() throws Exception {
+        JSONObject c = new JSONObject();
+        c.put("ct", 24);
+        c.put("cv", 0);
+        c.put("format", "json");
+        if (uin != null && uin.matches("\\d+")) c.put("uin", Long.parseLong(uin));
+        return c;
+    }
+
+    // ---------------- 我的歌单 ----------------
+
+    public static List<Song.Playlist> playlists() {
+        List<Song.Playlist> out = new ArrayList<>();
+
+        // 1) musicu 私有歌单
+        try {
+            JSONObject body = new JSONObject();
+            body.put("comm", comm());
+            JSONObject req = new JSONObject();
+            req.put("module", "music.musicasset.PlaylistBaseRead");
+            req.put("method", "GetPlaylistByUin");
+            JSONObject p = new JSONObject();
+            if (uin != null && uin.matches("\\d+")) p.put("uin", Long.parseLong(uin));
+            req.put("param", p);
+            body.put("req_0", req);
+            collectDiss(postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body), out);
+        } catch (Throwable ignore) {
+        }
+
+        // 2) 旧版“创建的歌单”接口兜底
+        if (out.isEmpty()) {
+            try {
+                collectDiss(getJson("https://c.y.qq.com/rsc/fcgi-bin/fcg_user_created_diss?hostuin="
+                        + URLEncoder.encode(uin, "UTF-8") + "&format=json"), out);
+            } catch (Throwable ignore) {
+            }
+        }
+
+        // 3) 我喜欢的歌曲
+        try {
+            JSONObject fav = getJson("https://c.y.qq.com/fav/fcgi-bin/fcg_get_profile_order_asset.fcg"
+                    + "?cid=205360956&userid=" + URLEncoder.encode(uin, "UTF-8") + "&reqtype=3&format=json");
+            JSONObject data = fav.optJSONObject("data");
+            if (data != null) {
+                JSONArray cd = data.optJSONArray("cdlist");
+                if (cd != null && cd.length() > 0) {
+                    JSONObject one = cd.getJSONObject(0);
+                    String id = one.optString("dissid", "");
+                    if (id.length() > 0) add(out, id, "我喜欢的歌曲", one.optString("logo", ""), one.optInt("songnum", 0));
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+
+        return out;
+    }
+
+    private static void add(List<Song.Playlist> out, String id, String name, String cover, int count) {
+        for (Song.Playlist p : out) if (p.id.equals(id)) return;
+        Song.Playlist p = new Song.Playlist();
+        p.id = id;
+        p.name = name == null || name.length() == 0 ? "歌单" : name;
+        p.cover = cover == null ? "" : cover;
+        p.count = count;
+        out.add(p);
+    }
+
+    /** 递归收集歌单节点，兼容几种不同返回结构 */
+    private static void collectDiss(Object node, List<Song.Playlist> out) {
+        if (node == null) return;
+        if (node instanceof JSONObject) {
+            JSONObject o = (JSONObject) node;
+            String id = null;
+            String k = optString(o, "dissid", "tid");
+            if (k != null && k.length() > 0 && !k.equals("0")) id = k;
+            if (id != null) {
+                String name = optString(o, "dissname", "title", "dirName", "name");
+                String cover = optString(o, "logo", "picurl", "coverUrlStr", "picUrl", "pic");
+                int cnt = optInt(o, "songnum", "songNum", "song_count");
+                if (name != null && name.length() > 0) add(out, id, name, cover, cnt);
+            }
+            Iterator<String> it = o.keys();
+            while (it.hasNext()) collectDiss(o.opt(it.next()), out);
+        } else if (node instanceof JSONArray) {
+            JSONArray a = (JSONArray) node;
+            for (int i = 0; i < a.length(); i++) collectDiss(a.opt(i), out);
+        }
+    }
+
+    private static String optString(JSONObject o, String... keys) {
+        for (String k : keys) {
+            Object v = o.opt(k);
+            if (v != null && v != JSONObject.NULL) {
+                String s = String.valueOf(v);
+                if (s.length() > 0 && !s.equals("null")) return s;
+            }
+        }
+        return null;
+    }
+
+    private static int optInt(JSONObject o, String... keys) {
+        for (String k : keys) {
+            Object v = o.opt(k);
+            if (v instanceof Number) return ((Number) v).intValue();
+            if (v != null) {
+                try {
+                    return Integer.parseInt(String.valueOf(v));
+                } catch (Throwable ignore) {
+                }
+            }
+        }
+        return 0;
+    }
+
+    // ---------------- 歌单里的歌 ----------------
+
+    public static List<Song> songs(String dissid) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("comm", comm());
+        JSONObject req = new JSONObject();
+        req.put("module", "music.srfDissInfo.DissInfo");
+        req.put("method", "CgiGetDiss");
+        JSONObject p = new JSONObject();
+        if (dissid.matches("\\d+")) p.put("disstid", Long.parseLong(dissid));
+        else p.put("disstid", dissid);
+        p.put("dirid", 0);
+        p.put("tag", 1);
+        p.put("song_begin", 0);
+        p.put("song_num", 300);
+        req.put("param", p);
+        body.put("req_0", req);
+
+        JSONObject resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
+        JSONObject r0 = resp.optJSONObject("req_0");
+        if (r0 == null) throw new Exception("歌单读取失败");
+        JSONObject data = r0.optJSONObject("data");
+        if (data == null) throw new Exception("歌单读取失败");
+        JSONArray list = data.optJSONArray("songlist");
+        List<Song> out = new ArrayList<>();
+        if (list == null) return out;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject o = list.optJSONObject(i);
+            if (o == null) continue;
+            String mid = o.optString("mid", "");
+            String name = o.optString("name", "");
+            if (mid.length() == 0) continue;
+            String singer = "";
+            JSONArray singers = o.optJSONArray("singer");
+            if (singers != null) {
+                StringBuilder sb = new StringBuilder();
+                for (int j = 0; j < singers.length(); j++) {
+                    JSONObject sj = singers.optJSONObject(j);
+                    if (sj != null) {
+                        if (sb.length() > 0) sb.append(" / ");
+                        sb.append(sj.optString("name", ""));
+                    }
+                }
+                singer = sb.toString();
+            }
+            JSONObject album = o.optJSONObject("album");
+            String albumName = album != null ? album.optString("name", "") : "";
+            String albumMid = album != null ? album.optString("mid", "") : "";
+            String cover = albumMid.length() > 0
+                    ? "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg" : "";
+            long dur = o.optLong("interval", 0) * 1000L;
+            out.add(Song.qq(name, singer, albumName, mid, cover, dur));
+        }
+        return out;
+    }
+
+    // ---------------- 播放地址 ----------------
+
+    public static String songUrl(String mid) throws Exception {
+        if (!loggedIn()) throw new Exception("请先登录 QQ 音乐");
+        JSONObject body = new JSONObject();
+        body.put("comm", comm());
+        JSONObject req = new JSONObject();
+        req.put("module", "vkey.GetVkeyServer");
+        req.put("method", "CgiGetVkey");
+        JSONObject p = new JSONObject();
+        p.put("guid", guid);
+        JSONArray mids = new JSONArray();
+        mids.put(mid);
+        p.put("songmid", mids);
+        JSONArray types = new JSONArray();
+        types.put(0);
+        p.put("songtype", types);
+        p.put("uin", uin);
+        p.put("loginflag", 1);
+        p.put("platform", "20");
+        req.put("param", p);
+        body.put("req_0", req);
+
+        JSONObject resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
+        JSONObject r0 = resp.optJSONObject("req_0");
+        if (r0 == null) throw new Exception("播放地址请求失败");
+        JSONObject data = r0.optJSONObject("data");
+        if (data == null) throw new Exception("播放地址请求失败");
+        JSONArray infos = data.optJSONArray("midurlinfo");
+        if (infos != null && infos.length() > 0) {
+            JSONObject one = infos.optJSONObject(0);
+            String purl = one == null ? "" : one.optString("purl", "");
+            if (purl.length() > 0) {
+                String sip = "";
+                JSONArray sips = data.optJSONArray("sip");
+                if (sips != null && sips.length() > 0) sip = sips.optString(0, "");
+                if (sip.endsWith("/")) sip = sip.substring(0, sip.length() - 1);
+                return sip + purl;
+            }
+        }
+        throw new Exception("这首歌拿不到播放地址（可能需要绿钻或单独购买）");
+    }
+
+    // ---------------- 搜索 ----------------
+
+    public static List<Song> search(String kw) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("comm", comm());
+        JSONObject req = new JSONObject();
+        req.put("module", "music.search.SearchCgiService");
+        req.put("method", "DoSearchForQQMusicDesktop");
+        JSONObject p = new JSONObject();
+        p.put("num_per_page", 30);
+        p.put("page_num", 1);
+        p.put("query", kw);
+        p.put("search_type", 0);
+        req.put("param", p);
+        body.put("req_0", req);
+
+        JSONObject resp = postJson("https://u.y.qq.com/cgi-bin/musicu.fcg", body);
+        List<Song> out = new ArrayList<>();
+        JSONObject r0 = resp.optJSONObject("req_0");
+        parseSearch(r0 == null ? null : r0.optJSONObject("data"), out);
+        if (!out.isEmpty()) return out;
+        // 兜底：网页版搜索接口
+        try {
+            JSONObject alt = getJson("https://c.y.qq.com/soso/fcgi-bin/client_search_cp?ct=24&qqmusic_ver=1298&new_json=1"
+                    + "&remoteplace=txt.yqq.song&searchid=0&t=0&aggr=1&cr=1&catZhida=1&lossless=0&flag_qc=0"
+                    + "&p=1&n=30&w=" + URLEncoder.encode(kw, "UTF-8")
+                    + "&g_tk=5381&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8"
+                    + "&notice=0&platform=yqq.json&needNewCode=0");
+            JSONObject data = alt.optJSONObject("data");
+            JSONObject song = data == null ? null : data.optJSONObject("song");
+            JSONArray list = song == null ? null : song.optJSONArray("list");
+            if (list != null) {
+                for (int i = 0; i < list.length(); i++) {
+                    JSONObject o = list.optJSONObject(i);
+                    if (o == null) continue;
+                    String mid = o.optString("mid", "");
+                    if (mid.length() == 0) continue;
+                    String name = o.optString("name", o.optString("title", ""));
+                    String singer = singerOf(o);
+                    JSONObject album = o.optJSONObject("album");
+                    String albumMid = album != null ? album.optString("mid", "") : "";
+                    String cover = albumMid.length() > 0
+                            ? "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg" : "";
+                    out.add(Song.qq(name, singer, album != null ? album.optString("name", "") : "",
+                            mid, cover, o.optLong("interval", 0) * 1000L));
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return out;
+    }
+
+    private static String singerOf(JSONObject o) {
+        JSONArray singers = o.optJSONArray("singer");
+        StringBuilder sb = new StringBuilder();
+        if (singers != null) {
+            for (int j = 0; j < singers.length(); j++) {
+                JSONObject sj = singers.optJSONObject(j);
+                if (sj != null) {
+                    if (sb.length() > 0) sb.append(" / ");
+                    sb.append(sj.optString("name", ""));
+                }
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 从歌单链接里取出 disstid */
+    public static String dissIdFromInput(String s) {
+        if (s == null) return "";
+        String t = s.trim();
+        if (t.matches("\\d+")) return t;
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile("(?:disstid|dissid|id|playlistId)=([0-9]+)").matcher(t);
+        if (m.find()) return m.group(1);
+        m = java.util.regex.Pattern.compile("(/taoge/[a-zA-Z0-9]+|detail/)([0-9]{6,})").matcher(t);
+        if (m.find()) return m.group(2);
+        m = java.util.regex.Pattern.compile("([0-9]{8,})").matcher(t);
+        if (m.find()) return m.group(1);
+        return "";
+    }
+
+    private static void parseSearch(JSONObject data, List<Song> out) {
+        if (data == null) return;
+        JSONObject bodyObj = data.optJSONObject("body");
+        JSONObject song = bodyObj == null ? null : bodyObj.optJSONObject("song");
+        JSONArray list = song == null ? null : song.optJSONArray("list");
+        if (list == null) return;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject o = list.optJSONObject(i);
+            if (o == null) continue;
+            String mid = o.optString("mid", "");
+            if (mid.length() == 0) continue;
+            String name = o.optString("title", o.optString("name", ""));
+            JSONObject album = o.optJSONObject("album");
+            String albumMid = album != null ? album.optString("mid", "") : "";
+            String cover = albumMid.length() > 0
+                    ? "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + albumMid + ".jpg" : "";
+            out.add(Song.qq(name, singerOf(o), album != null ? album.optString("name", "") : "",
+                    mid, cover, o.optLong("interval", 0) * 1000L));
+        }
+    }
+
+    // ---------------- 登录 Cookie 解析 ----------------
+
+    public static String extractUin(String cookieStr) {
+        if (cookieStr == null) return "";
+        String[] parts = cookieStr.split(";");
+        String wx = "", u = "", p = "";
+        for (String s : parts) {
+            String t = s.trim();
+            if (t.startsWith("uin=")) u = t.substring(4);
+            else if (t.startsWith("wxuin=")) wx = t.substring(6);
+            else if (t.startsWith("p_uin=")) p = t.substring(6);
+        }
+        String pick = u.length() > 0 ? u : (wx.length() > 0 ? wx : p);
+        pick = pick.replace("o", "").replace("%40", "").trim();
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < pick.length(); i++) {
+            char ch = pick.charAt(i);
+            if (ch >= '0' && ch <= '9') digits.append(ch);
+        }
+        return digits.toString();
+    }
+
+    public static boolean hasKey(String cookieStr) {
+        return cookieStr != null && cookieStr.contains("qm_keyst=");
+    }
+}

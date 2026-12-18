@@ -1,0 +1,894 @@
+package com.jinlu.music;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.text.InputType;
+import android.text.TextUtils;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.AdapterView;
+import android.widget.BaseAdapter;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ListView;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.List;
+
+public class MainActivity extends Activity implements Player.Listener {
+
+    private static final int TAB_LOCAL = 0, TAB_QQ = 1, TAB_SKIN = 2;
+    private static final int REQ_TREE = 1001, REQ_BG = 1002, REQ_PERM = 1003;
+
+    private int tab = TAB_LOCAL;
+    private boolean qqInSongs = false;
+
+    private CloudView cloud;
+    private ListView list;
+    private ScrollView panelScroll;
+    private LinearLayout panel;
+    private LinearLayout miniPlayer;
+    private ImageView miniPlay;
+    private TextView miniTitle, miniArtist;
+    private TextView tabLocal, tabQq, tabSkin;
+
+    private final List<Object> rows = new ArrayList<>();
+    private final List<Song> localSongs = new ArrayList<>();
+    private final List<Song> qqSongs = new ArrayList<>();
+    private final List<Song.Playlist> playlists = new ArrayList<>();
+    private RowAdapter adapter;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+
+    /** 列表里的工具行 */
+    static class Hdr {
+        String text;
+        String action;
+
+        Hdr(String t, String a) {
+            text = t;
+            action = a;
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        setContentView(R.layout.activity_main);
+        QQApi.init(this);
+        Player.get(this);
+
+        cloud = (CloudView) findViewById(R.id.cloud);
+        list = (ListView) findViewById(R.id.listView);
+        panelScroll = (ScrollView) findViewById(R.id.panelScroll);
+        panel = (LinearLayout) findViewById(R.id.panel);
+        miniPlayer = (LinearLayout) findViewById(R.id.miniPlayer);
+        miniPlay = (ImageView) findViewById(R.id.miniPlay);
+        miniTitle = (TextView) findViewById(R.id.miniTitle);
+        miniArtist = (TextView) findViewById(R.id.miniArtist);
+        tabLocal = (TextView) findViewById(R.id.tabLocal);
+        tabQq = (TextView) findViewById(R.id.tabQq);
+        tabSkin = (TextView) findViewById(R.id.tabSkin);
+
+        adapter = new RowAdapter();
+        list.setAdapter(adapter);
+
+        findViewById(R.id.btnSkin).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setTab(TAB_SKIN);
+            }
+        });
+        tabLocal.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setTab(TAB_LOCAL);
+            }
+        });
+        tabQq.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setTab(TAB_QQ);
+            }
+        });
+        tabSkin.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                setTab(TAB_SKIN);
+            }
+        });
+
+        list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
+            @Override
+            public void onItemClick(AdapterView<?> parent, View view, int pos, long id) {
+                Object o = rows.get(pos);
+                if (o instanceof Song) {
+                    playSongAt(pos);
+                } else if (o instanceof Song.Playlist) {
+                    openPlaylist((Song.Playlist) o);
+                } else if (o instanceof Hdr) {
+                    handleHeader((Hdr) o);
+                }
+            }
+        });
+
+        miniPlay.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Player.get(MainActivity.this).toggle();
+            }
+        });
+        miniPlayer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivity(new Intent(MainActivity.this, PlayerActivity.class));
+            }
+        });
+        findViewById(R.id.miniNext).setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Player.get(MainActivity.this).next();
+            }
+        });
+
+        applySkin();
+        setTab(TAB_LOCAL);
+        restoreLocal();
+    }
+
+    // ---------------- 皮肤 ----------------
+
+    private void applySkin() {
+        int accent = SkinStore.accent(this);
+        cloud.setAccent(accent);
+        cloud.setShowClouds(SkinStore.clouds(this));
+        cloud.setBgImage(SkinStore.bgUri(this));
+        miniPlay.setBackground(pill(accent));
+    }
+
+    private GradientDrawable pill(int color) {
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.RECTANGLE);
+        g.setCornerRadius(dp(30));
+        g.setColor(color);
+        return g;
+    }
+
+    private void setTab(int t) {
+        tab = t;
+        panelScroll.setVisibility(View.GONE);
+        list.setVisibility(View.VISIBLE);
+        int on = 0xFF4A3A2A, off = 0xFFB8A38A;
+        tabLocal.setTextColor(t == TAB_LOCAL ? on : off);
+        tabQq.setTextColor(t == TAB_QQ ? on : off);
+        tabSkin.setTextColor(t == TAB_SKIN ? on : off);
+        tabLocal.setTypeface(null, t == TAB_LOCAL ? 1 : 0);
+        tabQq.setTypeface(null, t == TAB_QQ ? 1 : 0);
+        tabSkin.setTypeface(null, t == TAB_SKIN ? 1 : 0);
+
+        if (t == TAB_LOCAL) {
+            qqInSongs = false;
+            showLocal();
+        } else if (t == TAB_QQ) {
+            showQQ();
+        } else {
+            showSkin();
+        }
+    }
+
+    // ---------------- 本地 ----------------
+
+    private void restoreLocal() {
+        String dir = SkinStore.localDir(this);
+        if (dir.length() > 0) scanTree(Uri.parse(dir), false);
+        else if (hasAudioPermission()) scanMediaStore(false);
+    }
+
+    private boolean hasAudioPermission() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        String p = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE;
+        return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void ensurePermission() {
+        if (hasAudioPermission()) {
+            scanMediaStore(true);
+            return;
+        }
+        String p = Build.VERSION.SDK_INT >= 33 ? Manifest.permission.READ_MEDIA_AUDIO : Manifest.permission.READ_EXTERNAL_STORAGE;
+        requestPermissions(new String[]{p}, REQ_PERM);
+    }
+
+    private void showLocal() {
+        rows.clear();
+        rows.add(new Hdr("本地曲库 · " + localSongs.size() + " 首（点这里重新扫描手机音乐）", "scan"));
+        rows.add(new Hdr("＋ 添加一个音乐文件夹", "folder"));
+        rows.addAll(localSongs);
+        adapter.notifyDataSetChanged();
+        if (localSongs.isEmpty()) hint("还没有本地歌曲，点上面的「重新扫描」或「添加文件夹」");
+    }
+
+    private void hint(String s) {
+        // 轻提示，不打断操作
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show();
+    }
+
+    private void scanMediaStore(boolean toast) {
+        List<Song> found = new ArrayList<>();
+        try {
+            ContentResolver cr = getContentResolver();
+            Uri base = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI;
+            String[] proj = {MediaStore.Audio.Media._ID, MediaStore.Audio.Media.TITLE,
+                    MediaStore.Audio.Media.ARTIST, MediaStore.Audio.Media.ALBUM,
+                    MediaStore.Audio.Media.DURATION};
+            Cursor c = cr.query(base, proj, MediaStore.Audio.Media.IS_MUSIC + "!=0", null,
+                    MediaStore.Audio.Media.TITLE + " COLLATE NOCASE ASC");
+            if (c != null) {
+                while (c.moveToNext()) {
+                    long id = c.getLong(0);
+                    String title = c.getString(1);
+                    String artist = c.getString(2);
+                    String album = c.getString(3);
+                    long dur = c.getLong(4);
+                    Uri u = ContentUris.withAppendedId(base, id);
+                    found.add(Song.local(or(title, "未知歌曲"), or(artist, "未知歌手"), or(album, ""), u.toString(), dur));
+                }
+                c.close();
+            }
+        } catch (Throwable ignore) {
+        }
+        if (!found.isEmpty()) {
+            localSongs.clear();
+            localSongs.addAll(found);
+        }
+        if (tab == TAB_LOCAL) showLocal();
+        if (toast) hint(found.isEmpty() ? "没有扫描到音乐文件" : "扫描到 " + found.size() + " 首");
+    }
+
+    private static String or(String s, String def) {
+        return s == null || s.length() == 0 || "<unknown>".equals(s) ? def : s;
+    }
+
+    private void pickFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        startActivityForResult(i, REQ_TREE);
+    }
+
+    private void scanTree(final Uri tree, final boolean toast) {
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Song> found = new ArrayList<>();
+                try {
+                    String rootId = DocumentsContract.getTreeDocumentId(tree);
+                    walk(tree, rootId, found, 0);
+                } catch (Throwable ignore) {
+                }
+                Collections.sort(found, new Comparator<Song>() {
+                    @Override
+                    public int compare(Song a, Song b) {
+                        return a.title.compareToIgnoreCase(b.title);
+                    }
+                });
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (!found.isEmpty()) {
+                            localSongs.clear();
+                            localSongs.addAll(found);
+                            if (tab == TAB_LOCAL) showLocal();
+                        } else if (toast) {
+                            hint("这个文件夹里没有找到 MP3 / FLAC 等音频");
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void walk(Uri tree, String parentId, List<Song> out, int depth) {
+        if (depth > 6 || out.size() > 3000) return;
+        Uri children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parentId);
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(children, new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE}, null, null, null);
+            if (c == null) return;
+            while (c.moveToNext()) {
+                String id = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    walk(tree, id, out, depth + 1);
+                } else if (isAudio(name)) {
+                    Uri doc = DocumentsContract.buildDocumentUriUsingTree(tree, id);
+                    String title = name;
+                    int dot = title.lastIndexOf('.');
+                    if (dot > 0) title = title.substring(0, dot);
+                    out.add(Song.local(title, "本地文件", "", doc.toString(), 0));
+                }
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            if (c != null) c.close();
+        }
+    }
+
+    private boolean isAudio(String n) {
+        if (n == null) return false;
+        String s = n.toLowerCase();
+        return s.endsWith(".mp3") || s.endsWith(".flac") || s.endsWith(".m4a") || s.endsWith(".aac")
+                || s.endsWith(".wav") || s.endsWith(".ogg") || s.endsWith(".ape");
+    }
+
+    // ---------------- QQ 音乐 ----------------
+
+    private void showQQ() {
+        if (!QQApi.loggedIn()) {
+            qqInSongs = false;
+            showQQLoginPanel();
+            return;
+        }
+        if (qqInSongs) {
+            qqInSongs = false;
+        }
+        if (playlists.isEmpty()) {
+            loadPlaylists();
+        } else {
+            renderPlaylists();
+        }
+    }
+
+    private void showQQLoginPanel() {
+        list.setVisibility(View.GONE);
+        panelScroll.setVisibility(View.VISIBLE);
+        panel.removeAllViews();
+
+        panel.addView(card("QQ 音乐还没登录",
+                "登录后就能看到你自己的歌单和收藏，点歌直接播。登录走腾讯官方网页扫码，登录信息只保存在这台手机上。"));
+        panel.addView(button("扫码登录 QQ 音乐", SkinStore.accent(this), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                startActivityForResult(new Intent(MainActivity.this, QQLoginActivity.class), 2001);
+            }
+        }));
+        panel.addView(button("手动粘贴 Cookie 登录", 0xFFB79BD6, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                pasteCookie();
+            }
+        }));
+        panel.addView(note("如果扫码页面打不开，可以在手机浏览器登录 y.qq.com，把 Cookie 复制过来粘贴。"));
+    }
+
+    private void pasteCookie() {
+        final EditText et = new EditText(this);
+        et.setHint("粘贴包含 uin 和 qm_keyst 的 Cookie");
+        et.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        et.setMinLines(3);
+        new AlertDialog.Builder(this)
+                .setTitle("手动登录")
+                .setView(et)
+                .setPositiveButton("保存", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        String ck = et.getText().toString().trim();
+                        String u = QQApi.extractUin(ck);
+                        if (u.length() == 0 || !QQApi.hasKey(ck)) {
+                            hint("Cookie 里没有找到 uin 或 qm_keyst");
+                            return;
+                        }
+                        QQApi.save(ck, u);
+                        SkinStore.saveQQ(MainActivity.this, ck, u);
+                        playlists.clear();
+                        showQQ();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void loadPlaylists() {
+        hint("正在读取你的歌单…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final List<Song.Playlist> got = QQApi.playlists();
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        playlists.clear();
+                        playlists.addAll(got);
+                        if (playlists.isEmpty()) {
+                            hint("没读到歌单，可能是登录已过期，重新登录试试");
+                            showQQLoginPanel();
+                        } else {
+                            renderPlaylists();
+                        }
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void renderPlaylists() {
+        qqInSongs = false;
+        rows.clear();
+        rows.add(new Hdr("我的歌单 · uin " + QQApi.uinValue() + "（点这里刷新）", "refresh"));
+        rows.add(new Hdr("🔍 搜索歌曲 / 粘贴歌单链接", "search"));
+        rows.addAll(playlists);
+        rows.add(new Hdr("退出 QQ 音乐登录", "logout"));
+        list.setVisibility(View.VISIBLE);
+        panelScroll.setVisibility(View.GONE);
+        adapter.notifyDataSetChanged();
+    }
+
+    private void openPlaylist(final Song.Playlist p) {
+        hint("正在打开「" + p.name + "」…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<Song> got = null;
+                String err = null;
+                try {
+                    got = QQApi.songs(p.id);
+                } catch (Throwable t) {
+                    err = t.getMessage();
+                }
+                final List<Song> f = got;
+                final String e = err;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (f == null || f.isEmpty()) {
+                            hint(e == null ? "这个歌单读不出来" : e);
+                            return;
+                        }
+                        qqSongs.clear();
+                        qqSongs.addAll(f);
+                        qqInSongs = true;
+                        rows.clear();
+                        rows.add(new Hdr("‹ 返回我的歌单", "back"));
+                        rows.add(new Hdr(p.name + " · " + f.size() + " 首", "noop"));
+                        rows.addAll(f);
+                        adapter.notifyDataSetChanged();
+                        list.setSelection(0);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void searchQQ() {
+        final EditText et = new EditText(this);
+        et.setHint("歌名 / 歌手，或歌单链接");
+        new AlertDialog.Builder(this)
+                .setTitle("搜索歌曲 / 打开歌单")
+                .setMessage("可以直接贴 QQ 音乐歌单的分享链接，也能贴歌单 ID。")
+                .setView(et)
+                .setPositiveButton("确定", new android.content.DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(android.content.DialogInterface d, int w) {
+                        String txt = et.getText().toString().trim();
+                        if (txt.length() == 0) return;
+                        boolean looksLink = txt.contains("http") || txt.matches("\\d{6,}");
+                        String id = QQApi.dissIdFromInput(txt);
+                        if (looksLink && id.length() > 0) {
+                            Song.Playlist p = new Song.Playlist();
+                            p.id = id;
+                            p.name = "歌单 " + id;
+                            openPlaylist(p);
+                            return;
+                        }
+                        doSearch(txt);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void doSearch(final String kw) {
+        if (kw.length() == 0) return;
+        hint("搜索中…");
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                List<Song> got = null;
+                String err = null;
+                try {
+                    got = QQApi.search(kw);
+                } catch (Throwable t) {
+                    err = t.getMessage();
+                }
+                final List<Song> f = got;
+                final String e = err;
+                ui.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (f == null || f.isEmpty()) {
+                            hint(e == null ? "没有搜到结果" : e);
+                            return;
+                        }
+                        qqSongs.clear();
+                        qqSongs.addAll(f);
+                        qqInSongs = true;
+                        rows.clear();
+                        rows.add(new Hdr("‹ 返回我的歌单", "back"));
+                        rows.add(new Hdr("搜索「" + kw + "」· " + f.size() + " 首", "noop"));
+                        rows.addAll(f);
+                        adapter.notifyDataSetChanged();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private void handleHeader(Hdr h) {
+        if ("scan".equals(h.action)) {
+            ensurePermission();
+        } else if ("folder".equals(h.action)) {
+            pickFolder();
+        } else if ("refresh".equals(h.action)) {
+            loadPlaylists();
+        } else if ("search".equals(h.action)) {
+            searchQQ();
+        } else if ("logout".equals(h.action)) {
+            QQApi.logout();
+            SkinStore.clearQQ(this);
+            playlists.clear();
+            qqSongs.clear();
+            showQQ();
+        } else if ("back".equals(h.action)) {
+            renderPlaylists();
+        }
+    }
+
+    private void playSongAt(int pos) {
+        List<Song> queue = tab == TAB_QQ ? qqSongs : localSongs;
+        int idx = 0;
+        for (int i = 0; i <= pos && i < rows.size(); i++) {
+            if (rows.get(i) instanceof Song) {
+                if (i == pos) break;
+                idx++;
+            }
+        }
+        Player.get(this).playQueue(queue, idx);
+        updMini();
+    }
+
+    // ---------------- 皮肤页 ----------------
+
+    private void showSkin() {
+        qqInSongs = false;
+        list.setVisibility(View.GONE);
+        panelScroll.setVisibility(View.VISIBLE);
+        panel.removeAllViews();
+
+        panel.addView(sectionTitle("配色"));
+        LinearLayout colors = new LinearLayout(this);
+        colors.setOrientation(LinearLayout.HORIZONTAL);
+        colors.setPadding(0, dp(6), 0, dp(10));
+        for (int i = 0; i < SkinStore.ACCENTS.length; i++) {
+            final int color = SkinStore.ACCENTS[i];
+            View v = new View(this);
+            GradientDrawable g = new GradientDrawable();
+            g.setShape(GradientDrawable.OVAL);
+            g.setColor(color);
+            int cur = SkinStore.accent(this);
+            if (cur == color) {
+                g.setStroke(dp(3), 0xFF4A3A2A);
+            }
+            v.setBackground(g);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(44), dp(44));
+            lp.rightMargin = dp(10);
+            v.setLayoutParams(lp);
+            v.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View view) {
+                    SkinStore.setAccent(MainActivity.this, color);
+                    applySkin();
+                    showSkin();
+                    hint("已换肤");
+                }
+            });
+            colors.addView(v);
+        }
+        panel.addView(colors);
+
+        panel.addView(sectionTitle("背景"));
+        panel.addView(button("选择一张图片当背景", SkinStore.accent(this), new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+                i.setType("image/*");
+                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                startActivityForResult(i, REQ_BG);
+            }
+        }));
+        panel.addView(button("恢复默认米黄云朵背景", 0xFFD9A26B, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SkinStore.setBgUri(MainActivity.this, "");
+                applySkin();
+                hint("已恢复默认背景");
+            }
+        }));
+
+        panel.addView(sectionTitle("云朵"));
+        final TextView sw = new TextView(this);
+        sw.setText(SkinStore.clouds(this) ? "云朵：开启（点一下关闭）" : "云朵：关闭（点一下开启）");
+        sw.setTextColor(0xFF6B5740);
+        sw.setTextSize(14);
+        sw.setPadding(dp(14), dp(14), dp(14), dp(14));
+        sw.setBackgroundResource(R.drawable.bg_card);
+        sw.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SkinStore.setClouds(MainActivity.this, !SkinStore.clouds(MainActivity.this));
+                applySkin();
+                showSkin();
+            }
+        });
+        panel.addView(sw);
+
+        panel.addView(sectionTitle("关于"));
+        panel.addView(note("金鹿Music 1.0\n本地曲库播放 + QQ 音乐歌单直连。\n所有数据只存本机，没有自建服务器。\nQQ 音乐部分走的是官方网页登录后的接口，仅限个人自用，请低频使用以免触发风控。"));
+    }
+
+    // ---------------- 通用控件 ----------------
+
+    private TextView sectionTitle(String s) {
+        TextView t = new TextView(this);
+        t.setText(s);
+        t.setTextSize(13);
+        t.setTextColor(0xFFA78F72);
+        t.setPadding(dp(4), dp(16), dp(4), dp(6));
+        return t;
+    }
+
+    private View card(String title, String desc) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setBackgroundResource(R.drawable.bg_card);
+        box.setPadding(dp(16), dp(16), dp(16), dp(16));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(14);
+        box.setLayoutParams(lp);
+
+        TextView t = new TextView(this);
+        t.setText(title);
+        t.setTextSize(17);
+        t.setTextColor(0xFF4A3A2A);
+        t.setTypeface(null, 1);
+        box.addView(t);
+
+        TextView d = new TextView(this);
+        d.setText(desc);
+        d.setTextSize(12);
+        d.setTextColor(0xFF8A7052);
+        d.setLineSpacing(dp(3), 1f);
+        d.setPadding(0, dp(6), 0, 0);
+        box.addView(d);
+        return box;
+    }
+
+    private View note(String s) {
+        TextView d = new TextView(this);
+        d.setText(s);
+        d.setTextSize(12);
+        d.setTextColor(0xFF8A7052);
+        d.setLineSpacing(dp(4), 1f);
+        d.setPadding(dp(4), dp(12), dp(4), dp(4));
+        return d;
+    }
+
+    private View button(String text, int color, View.OnClickListener l) {
+        TextView b = new TextView(this);
+        b.setText(text);
+        b.setTextSize(15);
+        b.setTextColor(Color.WHITE);
+        b.setGravity(Gravity.CENTER);
+        b.setBackground(pill(color));
+        b.setPadding(dp(10), dp(14), dp(10), dp(14));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(10);
+        b.setLayoutParams(lp);
+        b.setOnClickListener(l);
+        return b;
+    }
+
+    private int dp(int v) {
+        return (int) (v * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    // ---------------- 列表适配 ----------------
+
+    private class RowAdapter extends BaseAdapter {
+        @Override
+        public int getCount() {
+            return rows.size();
+        }
+
+        @Override
+        public Object getItem(int i) {
+            return rows.get(i);
+        }
+
+        @Override
+        public long getItemId(int i) {
+            return i;
+        }
+
+        @Override
+        public int getViewTypeCount() {
+            return 2;
+        }
+
+        @Override
+        public int getItemViewType(int i) {
+            return rows.get(i) instanceof Hdr ? 1 : 0;
+        }
+
+        @Override
+        public boolean isEnabled(int i) {
+            return !(rows.get(i) instanceof Hdr && "noop".equals(((Hdr) rows.get(i)).action));
+        }
+
+        @Override
+        public View getView(int i, View convert, ViewGroup parent) {
+            Object o = rows.get(i);
+            if (o instanceof Hdr) {
+                TextView t = new TextView(MainActivity.this);
+                t.setText(((Hdr) o).text);
+                t.setTextSize("noop".equals(((Hdr) o).action) ? 13 : 12);
+                t.setTextColor(0xFF9A8368);
+                t.setPadding(dp(6), dp(14), dp(6), dp(8));
+                t.setLineSpacing(dp(2), 1f);
+                return t;
+            }
+            View v = getLayoutInflater().inflate(R.layout.item_row, parent, false);
+            TextView title = (TextView) v.findViewById(R.id.itemTitle);
+            TextView sub = (TextView) v.findViewById(R.id.itemSub);
+            ImageView arrow = (ImageView) v.findViewById(R.id.itemArrow);
+            if (o instanceof Song.Playlist) {
+                Song.Playlist p = (Song.Playlist) o;
+                title.setText(p.name);
+                sub.setText(p.count > 0 ? p.count + " 首" : "歌单");
+                arrow.setVisibility(View.VISIBLE);
+            } else {
+                Song s = (Song) o;
+                title.setText(s.title);
+                String a = s.artist == null || s.artist.length() == 0 ? "未知歌手" : s.artist;
+                if (s.source == Song.SRC_LOCAL) {
+                    sub.setText(a + " · 本地");
+                    arrow.setVisibility(View.GONE);
+                } else {
+                    sub.setText(a + (s.album != null && s.album.length() > 0 ? " · " + s.album : ""));
+                    arrow.setVisibility(View.GONE);
+                }
+                boolean playing = Player.get(MainActivity.this).current == s
+                        || (s.songmid.length() > 0 && Player.get(MainActivity.this).current != null
+                        && s.songmid.equals(Player.get(MainActivity.this).current.songmid));
+                title.setTextColor(playing ? SkinStore.accent(MainActivity.this) : 0xFF4A3A2A);
+            }
+            v.setPadding(dp(14), dp(12), dp(14), dp(12));
+            v.setBackgroundResource(R.drawable.bg_card);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = dp(8);
+            v.setLayoutParams(lp);
+            return v;
+        }
+    }
+
+    // ---------------- 播放器回调 ----------------
+
+    private void updMini() {
+        Player p = Player.get(this);
+        Song s = p.current;
+        if (s == null) {
+            miniPlayer.setVisibility(View.GONE);
+            return;
+        }
+        miniPlayer.setVisibility(View.VISIBLE);
+        miniTitle.setText(s.title);
+        miniArtist.setText(s.artist == null || s.artist.length() == 0 ? "未知歌手" : s.artist);
+        miniPlay.setImageResource(p.isPlaying() ? R.drawable.ic_pause : R.drawable.ic_play);
+    }
+
+    @Override
+    public void onSong(Song s) {
+        updMini();
+        adapter.notifyDataSetChanged();
+    }
+
+    @Override
+    public void onState(boolean playing) {
+        miniPlay.setImageResource(playing ? R.drawable.ic_pause : R.drawable.ic_play);
+    }
+
+    @Override
+    public void onError(String msg) {
+        miniPlay.setImageResource(R.drawable.ic_play);
+        hint(msg);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        Player.get(this).setListener(this);
+        updMini();
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        Player.get(this).setListener(null);
+    }
+
+    // ---------------- 结果回调 ----------------
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_TREE && res == RESULT_OK && data != null && data.getData() != null) {
+            Uri tree = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Throwable ignore) {
+            }
+            SkinStore.setLocalDir(this, tree.toString());
+            hint("正在扫描文件夹…");
+            scanTree(tree, true);
+        } else if (req == REQ_BG && res == RESULT_OK && data != null && data.getData() != null) {
+            Uri u = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(u, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Throwable ignore) {
+            }
+            SkinStore.setBgUri(this, u.toString());
+            applySkin();
+            hint("背景已更换");
+        } else if (req == 2001 && res == RESULT_OK) {
+            playlists.clear();
+            showQQ();
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int req, String[] perms, int[] grant) {
+        super.onRequestPermissionsResult(req, perms, grant);
+        if (req == REQ_PERM) {
+            if (grant.length > 0 && grant[0] == PackageManager.PERMISSION_GRANTED) {
+                scanMediaStore(true);
+            } else {
+                hint("没有权限就扫不到手机里的歌，可以改用「添加文件夹」");
+            }
+        }
+    }
+}
