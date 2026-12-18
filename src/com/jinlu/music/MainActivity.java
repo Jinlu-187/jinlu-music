@@ -602,15 +602,20 @@ public class MainActivity extends Activity implements Player.Listener {
 
     private void openPlaylist(final Song.Playlist p) {
         hint("正在打开「" + p.name + "」…");
+        loadSongsPage(p, 0, new java.util.ArrayList<Song>());
+    }
+
+    /** 分页读取歌单（每页 200 首），大歌单也不会超时 */
+    private void loadSongsPage(final Song.Playlist p, final int begin, final List<Song> acc) {
         if (probe != null && QQApi.loggedIn()) {
             String url = null;
             try {
-                url = QQApi.dissUrl(p.id);
+                url = QQApi.dissUrl(p.id, begin, 200);
             } catch (Throwable t) {
                 QQApi.log("歌单详情地址构造失败 " + t);
             }
             if (url != null) {
-                webGet("歌单详情", url, new WebCb() {
+                webGet("歌单详情@" + begin, url, 30000, new WebCb() {
                     @Override
                     public void onJson(String json) {
                         List<Song> got = null;
@@ -619,9 +624,22 @@ public class MainActivity extends Activity implements Player.Listener {
                         } catch (Throwable t) {
                             QQApi.log("网页通道歌曲解析失败 " + t);
                         }
-                        QQApi.log("网页通道歌曲 " + (got == null ? -1 : got.size()) + " 首");
-                        if (got != null && !got.isEmpty()) applySongs(p, got);
-                        else openPlaylistHttp(p);
+                        int n = got == null ? 0 : got.size();
+                        QQApi.log("网页通道歌曲 @" + begin + " 共 " + n + " 首");
+                        if (n > 0) {
+                            acc.addAll(got);
+                            applySongs(p, acc);
+                            if (n >= 200 && acc.size() < 3000) {
+                                ui.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        loadSongsPage(p, begin + 200, acc);
+                                    }
+                                });
+                            }
+                            return;
+                        }
+                        if (acc.isEmpty()) openPlaylistHttp(p);
                     }
                 });
                 return;
@@ -807,7 +825,11 @@ public class MainActivity extends Activity implements Player.Listener {
     private int webToken = 0;
 
     /** 用内置网页通道（自带真实登录 Cookie）请求一个接口，返回响应正文 */
-    private void webGet(String tag, final String url, final WebCb cb) {
+    private void webGet(String tag, String url, WebCb cb) {
+        webGet(tag, url, 15000, cb);
+    }
+
+    private void webGet(String tag, final String url, final int timeoutMs, final WebCb cb) {
         if (probe == null || url == null) {
             if (cb != null) cb.onJson("");
             return;
@@ -832,7 +854,7 @@ public class MainActivity extends Activity implements Player.Listener {
                 QQApi.log("网页通道超时 " + tag);
                 if (cb != null) cb.onJson("");
             }
-        }, 15000);
+        }, timeoutMs);
     }
 
     private void playSongAt(int pos) {
@@ -848,6 +870,10 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     /** QQ 曲目先解析播放地址：先用直连接口，失败再用内置网页通道兜底 */
+    private static final String[] FILE_NAMES = new String[]{
+            "C400%1$s.m4a", "M500%1$s.mp3", "F000%1$s.flac", null
+    };
+
     private void resolveAndPlay(final List<Song> queue, final int idx) {
         if (queue.isEmpty()) return;
         final Song s = queue.get(Math.max(0, Math.min(idx, queue.size() - 1)));
@@ -857,8 +883,19 @@ public class MainActivity extends Activity implements Player.Listener {
             return;
         }
         hint("正在解析播放地址…");
-        // 优先走网页通道：浏览器自带真实登录 Cookie（含 HttpOnly 的会员密钥）
-        webGet("播放地址", QQApi.vkeyGetUrl(s.songmid), new WebCb() {
+        tryResolve(s, queue, idx, 0);
+    }
+
+    /** 逐个音质试：拿到地址后先探测能不能真的下下来 */
+    private void tryResolve(final Song s, final List<Song> queue, final int idx, final int step) {
+        if (step >= FILE_NAMES.length) {
+            QQApi.log("所有音质都没拿到可用地址");
+            resolveHttp(s, queue, idx);
+            return;
+        }
+        String fn = FILE_NAMES[step] == null ? null : String.format(FILE_NAMES[step], s.songmid);
+        String url = QQApi.vkeyGetUrl(s.songmid, fn);
+        webGet("播放地址" + (fn == null ? "自动" : fn.substring(0, 4)), url, 30000, new WebCb() {
             @Override
             public void onJson(String json) {
                 String u = null;
@@ -867,11 +904,29 @@ public class MainActivity extends Activity implements Player.Listener {
                 } catch (Throwable t) {
                     QQApi.log("网页通道地址解析失败 " + t);
                 }
-                if (u != null) {
-                    startPlay(s, queue, idx, u);
+                if (u == null) {
+                    tryResolve(s, queue, idx, step + 1);
                     return;
                 }
-                resolveHttp(s, queue, idx);
+                final String audio = u;
+                new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        boolean ok = QQApi.urlAlive(audio);
+                        String local = null;
+                        if (!ok) local = QQApi.downloadAudio(MainActivity.this, audio, s.songmid);
+                        final boolean good = ok;
+                        final String file = local;
+                        ui.post(new Runnable() {
+                            @Override
+                            public void run() {
+                                if (good) startPlay(s, queue, idx, audio);
+                                else if (file != null) startPlay(s, queue, idx, file);
+                                else tryResolve(s, queue, idx, step + 1);
+                            }
+                        });
+                    }
+                }).start();
             }
         });
     }
@@ -910,6 +965,7 @@ public class MainActivity extends Activity implements Player.Listener {
         Player.get(this).playQueue(queue, idx);
         updMini();
     }
+
 
     // ---------------- 皮肤页 ----------------
 

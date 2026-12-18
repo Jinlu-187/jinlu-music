@@ -354,7 +354,88 @@ public class QQApi {
     }
 
     public static String dissUrl(String dissid) throws Exception {
-        return signedUrl(dissBody(dissid).toString());
+        return dissUrl(dissid, 0, 200);
+    }
+
+    public static String dissUrl(String dissid, int begin, int num) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("comm", comm());
+        JSONObject req = new JSONObject();
+        req.put("module", "music.srfDissInfo.DissInfo");
+        req.put("method", "CgiGetDiss");
+        JSONObject p = new JSONObject();
+        if (dissid.matches("\\d+")) p.put("disstid", Long.parseLong(dissid));
+        else p.put("disstid", dissid);
+        p.put("dirid", 0);
+        p.put("tag", 1);
+        p.put("song_begin", begin);
+        p.put("song_num", num);
+        req.put("param", p);
+        body.put("req_0", req);
+        return signedUrl(body.toString());
+    }
+
+    /** 探测音频地址是否真的能下（404 就是文件不存在，需要换音质） */
+    /** 直连播不了时，把音频下到本地缓存再播（带 Referer，绕过部分 CDN 的防盗链） */
+    public static String downloadAudio(android.content.Context ctx, String url, String mid) {
+        if (url == null || url.length() == 0) return null;
+        HttpURLConnection con = null;
+        java.io.FileOutputStream fos = null;
+        try {
+            con = (HttpURLConnection) new URL(url).openConnection();
+            con.setConnectTimeout(12000);
+            con.setReadTimeout(20000);
+            con.setInstanceFollowRedirects(true);
+            con.setRequestProperty("User-Agent", UA);
+            con.setRequestProperty("Referer", "https://y.qq.com/");
+            int code = con.getResponseCode();
+            if (code != 200 && code != 206) {
+                log("下载音频失败 http=" + code);
+                return null;
+            }
+            java.io.File f = new java.io.File(ctx.getCacheDir(), "qq_" + mid + ".m4a");
+            if (f.exists() && !f.delete()) log("旧缓存删不掉");
+            fos = new java.io.FileOutputStream(f);
+            InputStream in = con.getInputStream();
+            byte[] buf = new byte[16384];
+            int n;
+            long total = 0;
+            while ((n = in.read(buf)) > 0) {
+                fos.write(buf, 0, n);
+                total += n;
+                if (total > 300L * 1024 * 1024) break;
+            }
+            fos.flush();
+            log("下载音频完成 " + total + " 字节");
+            return total > 200 * 1024 ? f.getAbsolutePath() : null;
+        } catch (Throwable t) {
+            log("下载音频异常 " + t);
+            return null;
+        } finally {
+            if (fos != null) try { fos.close(); } catch (Throwable ignore) {}
+            if (con != null) try { con.disconnect(); } catch (Throwable ignore) {}
+        }
+    }
+
+    public static boolean urlAlive(String url) {
+        if (url == null || url.length() == 0) return false;
+        HttpURLConnection con = null;
+        try {
+            con = (HttpURLConnection) new URL(url).openConnection();
+            con.setConnectTimeout(9000);
+            con.setReadTimeout(9000);
+            con.setInstanceFollowRedirects(true);
+            con.setRequestProperty("User-Agent", UA);
+            con.setRequestProperty("Range", "bytes=0-2047");
+            int code = con.getResponseCode();
+            log("音频探测 http=" + code + " " + url.substring(0, Math.min(70, url.length())));
+            return code == 200 || code == 206;
+        } catch (Throwable t) {
+            log("音频探测异常 " + t);
+            return false;
+        } finally {
+            if (con != null) try { con.disconnect(); } catch (Throwable ignore) {}
+        }
     }
 
     /** 从歌单详情 JSON 解析歌曲（给网页通道用） */
@@ -414,6 +495,29 @@ public class QQApi {
 
     public static JSONObject vkeyRequest(String mid) throws Exception {
         return vkeyRequest(mid, "C400" + mid + ".m4a");
+    }
+
+    /** filename 传 null 表示让服务器自己挑文件 */
+    public static JSONObject vkeyRequestAny(String mid) throws Exception {
+        JSONObject body = new JSONObject();
+        body.put("comm", comm());
+        JSONObject req = new JSONObject();
+        req.put("module", "vkey.GetVkeyServer");
+        req.put("method", "CgiGetVkey");
+        JSONObject p = new JSONObject();
+        p.put("guid", guid);
+        JSONArray mids = new JSONArray();
+        mids.put(mid);
+        p.put("songmid", mids);
+        JSONArray types = new JSONArray();
+        types.put(0);
+        p.put("songtype", types);
+        p.put("uin", uin);
+        p.put("loginflag", 1);
+        p.put("platform", "20");
+        req.put("param", p);
+        body.put("req_0", req);
+        return body;
     }
 
     public static JSONObject vkeyRequest(String mid, String filename) throws Exception {
@@ -503,8 +607,14 @@ public class QQApi {
 
     /** 网页内请求用的 GET 地址（给 WebView 兜底） */
     public static String vkeyGetUrl(String mid) {
+        return vkeyGetUrl(mid, "C400" + mid + ".m4a");
+    }
+
+    /** 网页通道的带签名地址；filename 传 null 表示不指定文件 */
+    public static String vkeyGetUrl(String mid, String filename) {
         try {
-            return signedUrl(vkeyRequest(mid).toString());
+            JSONObject body = filename == null ? vkeyRequestAny(mid) : vkeyRequest(mid, filename);
+            return signedUrl(body.toString());
         } catch (Throwable t) {
             return null;
         }

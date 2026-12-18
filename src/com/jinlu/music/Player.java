@@ -176,7 +176,8 @@ public class Player {
         mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
             @Override
             public boolean onError(MediaPlayer m, int what, int extra) {
-                fail("播放出错（可能是会员曲目或网络问题）");
+                QQApi.log("MediaPlayer 出错 what=" + what + " extra=" + extra);
+                fail("播放出错（what=" + what + "，extra=" + extra + "）");
                 return true;
             }
         });
