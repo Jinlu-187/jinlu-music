@@ -59,7 +59,7 @@ public class SkinStore {
     // ---- 听完自动移出歌单 ----
 
     public static boolean autoRemove(Context c) {
-        return sp(c).getBoolean("auto_remove", false);
+        return sp(c).getBoolean("auto_remove", true);
     }
 
     public static void setAutoRemove(Context c, boolean on) {

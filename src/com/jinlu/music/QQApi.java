@@ -531,7 +531,7 @@ public class QQApi {
 
     // ---------------- 歌单写操作 ----------------
 
-    private static JSONObject writeBody(String method, Song.Playlist pl, Song song) throws Exception {
+    private static JSONObject writeBody(String method, Song.Playlist pl, Song song, int variant) throws Exception {
         JSONObject body = new JSONObject();
         body.put("comm", comm());
         JSONObject req = new JSONObject();
@@ -544,8 +544,19 @@ public class QQApi {
         p.put("tid", Long.parseLong(pl.id));
         JSONArray arr = new JSONArray();
         JSONObject one = new JSONObject();
-        one.put("songId", song.songId);
-        one.put("songType", song.songType);
+        if (variant == 2) {
+            one.put("songId", String.valueOf(song.songId));
+            one.put("songType", String.valueOf(song.songType));
+        } else {
+            one.put("songId", song.songId);
+            one.put("songType", song.songType);
+        }
+        if (variant >= 1) {
+            if (song.songmid.length() > 0) one.put("mid", song.songmid);
+            if (song.title.length() > 0) one.put("name", song.title);
+            if (song.album.length() > 0) one.put("album", song.album);
+            if (song.durationMs > 0) one.put("interval", (int) (song.durationMs / 1000));
+        }
         arr.put(one);
         p.put("v_songInfo", arr);
         req.put("param", p);
@@ -555,12 +566,12 @@ public class QQApi {
 
     /** 把一首歌从歌单移出 */
     public static String delSongUrl(Song.Playlist pl, Song song) throws Exception {
-        return signedUrl(writeBody("DelSonglist", pl, song).toString());
+        return signedUrl(writeBody("DelSonglist", pl, song, 1).toString());
     }
 
-    /** 把一首歌加回歌单（撤回用） */
-    public static String addSongUrl(Song.Playlist pl, Song song) throws Exception {
-        return signedUrl(writeBody("AddSonglist", pl, song).toString());
+    /** 把一首歌加回歌单（撤回用），variant 0/1/2 三种参数写法依次试 */
+    public static String addSongUrl(Song.Playlist pl, Song song, int variant) throws Exception {
+        return signedUrl(writeBody("AddSonglist", pl, song, variant).toString());
     }
 
     /** 解析写操作结果：成功 true，失败写进日志 */

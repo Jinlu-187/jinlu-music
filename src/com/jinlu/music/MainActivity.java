@@ -676,11 +676,16 @@ public class MainActivity extends Activity implements Player.Listener {
             rows.clear();
             rows.add(new Hdr("‹ 返回我的歌单", "back"));
             rows.add(new Hdr(p.name + " · " + f.size() + " 首（长按歌曲可移出歌单）", "noop"));
+            rows.add(new Hdr(SkinStore.autoRemove(this)
+                    ? "🧹 自动移出：开 · 听到 " + SkinStore.autoRemovePercent(this) + "% 触发（点这里关闭）"
+                    : "🧹 自动移出：关（点这里开启）", "autotoggle"));
             int rm = RemovedStore.all(this).size();
             if (rm > 0) rows.add(new Hdr("🧹 已移出 " + rm + " 首 · 点这里撤回", "removed"));
             rows.addAll(f);
             adapter.notifyDataSetChanged();
             list.setSelection(0);
+            panelScroll.setVisibility(View.GONE);
+            list.setVisibility(View.VISIBLE);
         } catch (Throwable t) {
             logError("渲染歌曲", t);
         }
@@ -802,6 +807,10 @@ public class MainActivity extends Activity implements Player.Listener {
             showQQ();
         } else if ("back".equals(h.action)) {
             renderPlaylists();
+        } else if ("autotoggle".equals(h.action)) {
+            SkinStore.setAutoRemove(this, !SkinStore.autoRemove(this));
+            if (curPlaylist != null) applySongs(curPlaylist, new ArrayList<>(qqSongs));
+            hint(SkinStore.autoRemove(this) ? "已开启自动移出" : "已关闭自动移出");
         } else if ("removed".equals(h.action)) {
             showRemoved();
         }
@@ -819,6 +828,11 @@ public class MainActivity extends Activity implements Player.Listener {
                 @Override
                 public void onPageFinished(WebView v, String url) {
                     if (webCb == null) return;
+                    if (webExpect != null && !baseOf(url).equals(webExpect)
+                            && !baseOf(url).startsWith(webExpect)) {
+                        QQApi.log("忽略过期网页回调 " + baseOf(url));
+                        return;
+                    }
                     v.evaluateJavascript("(document.body && document.body.innerText) || ''", new ValueCallback<String>() {
                         @Override
                         public void onReceiveValue(String value) {
@@ -847,6 +861,13 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private int webToken = 0;
+    private String webExpect = null;
+
+    private static String baseOf(String u) {
+        if (u == null) return "";
+        int i = u.indexOf('?');
+        return i > 0 ? u.substring(0, i) : u;
+    }
 
     /** 用内置网页通道（自带真实登录 Cookie）请求一个接口，返回响应正文 */
     private void webGet(String tag, String url, WebCb cb) {
@@ -859,6 +880,7 @@ public class MainActivity extends Activity implements Player.Listener {
             return;
         }
         final int token = ++webToken;
+        webExpect = baseOf(url);
         QQApi.log("网页通道请求 " + tag);
         webCb = new WebCb() {
             @Override
@@ -1100,27 +1122,38 @@ public class MainActivity extends Activity implements Player.Listener {
     }
 
     private void restoreOne(final RemovedStore.Rec r) {
+        hint("正在撤回《" + r.title + "》…");
+        restoreTry(r, 0);
+    }
+
+    /** 加回歌单的参数写法腾讯改过几次，这里三种依次试 */
+    private void restoreTry(final RemovedStore.Rec r, final int variant) {
+        if (variant > 2) {
+            hint("撤回失败：三种参数写法都被拒绝，接口可能改了，先把诊断信息发我");
+            return;
+        }
         String url = null;
         try {
-            url = QQApi.addSongUrl(r.playlist(), r.song());
+            url = QQApi.addSongUrl(r.playlist(), r.song(), variant);
         } catch (Throwable t) {
             QQApi.log("构造成加回地址失败 " + t);
+            hint("撤回失败：" + t.getMessage());
+            return;
         }
         if (url == null) {
             hint("撤回失败：地址构造异常");
             return;
         }
-        hint("正在撤回《" + r.title + "》…");
-        webGet("加回歌单", url, 30000, new WebCb() {
+        webGet("加回歌单#" + variant, url, 30000, new WebCb() {
             @Override
             public void onJson(String json) {
-                if (!QQApi.parseWrite(json, "加回歌单")) {
-                    hint("撤回失败，可在诊断信息看返回");
-                    return;
+                if (QQApi.parseWrite(json, "加回歌单#" + variant)) {
+                    RemovedStore.remove(MainActivity.this, r);
+                    hint("已加回「" + r.playlistName + "」");
+                    showRemoved();
+                } else {
+                    restoreTry(r, variant + 1);
                 }
-                RemovedStore.remove(MainActivity.this, r);
-                hint("已加回「" + r.playlistName + "」");
-                showRemoved();
             }
         });
     }
